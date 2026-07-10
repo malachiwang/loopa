@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Loopa — reverse Strava for engineers",
-  description: "Track AI coding completions. Play your victory sound. Climb goofy leaderboards.",
+  description: "Track coding-agent completions. Play your victory sound. Compare stats with friends.",
 };
 
 export const dynamic = "force-dynamic";
@@ -16,19 +16,30 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="en">
       <body>
         <nav>
-          <Link href="/" className="brand">
-            Loopa
-          </Link>
-          <Link href="/leaderboard">Leaderboard</Link>
-          <Link href="/#download">Download</Link>
-          <span className="spacer" />
-          {user ? (
-            <Link href="/settings">@{user.username}</Link>
-          ) : (
-            <Link href="/login">Sign in</Link>
-          )}
+          <div className="shell">
+            <Link href="/" className="brand">
+              Loopa<span>.</span>
+            </Link>
+            {user && <Link href="/dashboard">Dashboard</Link>}
+            <Link href="/leaderboard">Leaderboard</Link>
+            {user && <Link href="/activity">Activity</Link>}
+            {user && <Link href="/friends">Friends</Link>}
+            <Link href="/download">Download</Link>
+            <span className="spacer" />
+            {user ? (
+              <Link href="/settings">@{user.username}</Link>
+            ) : (
+              <Link href="/login">Sign in</Link>
+            )}
+          </div>
         </nav>
-        <main>{children}</main>
+        <main className="shell">{children}</main>
+        <footer className="shell" style={{ borderTop: "1px solid var(--border)", padding: "1rem 1.25rem 2rem" }}>
+          <span className="faint small">
+            Loopa · reverse Strava for engineers · <Link href="/privacy">Privacy</Link> ·{" "}
+            <Link href="/terms">Terms</Link>
+          </span>
+        </footer>
       </body>
     </html>
   );

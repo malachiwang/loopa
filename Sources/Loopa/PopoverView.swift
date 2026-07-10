@@ -11,10 +11,10 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             Divider()
-            soundSection
+            musicSection
             statsSection
             volumeRow
-            controls
+            modeSection
             if let error = appState.lastError {
                 Text(error)
                     .font(.caption2)
@@ -49,38 +49,83 @@ struct PopoverView: View {
         }
     }
 
-    // Neutral colors for ordinary states; green only means actively playing.
     private var pillTint: Color {
-        appState.isPlaying ? .green : .secondary
+        if appState.stateLabel == "Alarm" { return .red }
+        return appState.isPlaying ? .green : .secondary
     }
 
-    // MARK: - Sound
+    // MARK: - Music section (cover art + scrubber)
 
-    private var soundSection: some View {
-        HStack(alignment: .top) {
-            Image(systemName: appState.data.config.soundSource == .builtInPing ? "bell" : "music.note")
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Current sound")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(appState.currentSoundLabel)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(appState.soundSubtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+    private var musicSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                coverArt
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(appState.currentSoundLabel)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(appState.soundSubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                soundMenu
             }
-            Spacer()
-            soundMenu
+            scrubber
+            playlistControls
+            controls
+        }
+    }
+
+    private var coverArt: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(0.08))
+            if let art = appState.currentArtwork {
+                Image(nsImage: art)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                // Placeholder cover: the Loopa mark for the ping, a note for files.
+                Image(systemName: appState.data.config.soundSource == .builtInPing ? "bell.and.waves.left.and.right" : "music.note")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 56, height: 56)
+    }
+
+    private var scrubber: some View {
+        HStack(spacing: 8) {
+            Text(Format.clock(appState.playbackPosition))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .trailing)
+            Slider(
+                value: Binding(
+                    get: { min(appState.playbackPosition, max(0.1, appState.playbackDuration)) },
+                    set: { appState.seek(to: $0) }
+                ),
+                in: 0...max(0.1, appState.playbackDuration)
+            )
+            .controlSize(.mini)
+            .disabled(appState.playbackDuration <= 0)
+            Text(appState.playbackDuration > 0 ? Format.clock(appState.playbackDuration) : "–:––")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
         }
     }
 
     private var soundMenu: some View {
-        Menu("Change sound") {
+        Menu {
             Button {
                 appState.selectSoundSource(.builtInPing)
             } label: {
@@ -89,16 +134,24 @@ struct PopoverView: View {
             Button {
                 chooseLocalFile()
             } label: {
-                menuLabel("Custom local file…", checked: appState.data.config.soundSource == .localFile)
+                menuLabel("Local file…", checked: appState.data.config.soundSource == .localFile)
+            }
+            Button {
+                chooseFolder()
+            } label: {
+                menuLabel("Folder playlist…", checked: appState.data.config.soundSource == .localFolderPlaylist)
             }
             Divider()
             Button("Apple Music — coming soon") {}
                 .disabled(true)
             Button("Spotify — future") {}
                 .disabled(true)
+        } label: {
+            Image(systemName: "music.note.list")
         }
-        .controlSize(.small)
+        .menuStyle(.borderlessButton)
         .fixedSize()
+        .help("Change sound")
     }
 
     private func menuLabel(_ title: String, checked: Bool) -> some View {
@@ -106,6 +159,60 @@ struct PopoverView: View {
             Text(title)
             if checked { Image(systemName: "checkmark") }
         }
+    }
+
+    @ViewBuilder
+    private var playlistControls: some View {
+        if appState.data.config.soundSource == .localFolderPlaylist {
+            HStack(spacing: 8) {
+                Picker("", selection: Binding(
+                    get: { appState.data.config.playlistMode },
+                    set: { appState.setPlaylistMode($0) }
+                )) {
+                    Text("Repeat one").tag(PlaylistMode.repeatOne)
+                    Text("In order").tag(PlaylistMode.sequential)
+                    Text("Shuffle").tag(PlaylistMode.shuffle)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.mini)
+                .labelsHidden()
+
+                Toggle("New track per ticket", isOn: Binding(
+                    get: { appState.data.config.newTrackPerTicket },
+                    set: { appState.setNewTrackPerTicket($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.mini)
+                .font(.caption2)
+            }
+        }
+    }
+
+    private var controls: some View {
+        HStack {
+            Button {
+                if appState.isPlaying {
+                    appState.stopPlayback(reason: "widget")
+                } else {
+                    appState.resumeFromWidget()
+                }
+            } label: {
+                Label(playButtonTitle, systemImage: appState.isPlaying ? "stop.fill" : "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!appState.isPlaying && appState.resolveSoundURL() == nil)
+
+            Button {
+                appState.resetSession()
+            } label: {
+                Label("Reset session", systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    private var playButtonTitle: String {
+        if appState.isPlaying { return "Stop music" }
+        return appState.data.session.savedResumePosition > 1 ? "Resume music" : "Start music"
     }
 
     private func chooseLocalFile() {
@@ -120,6 +227,18 @@ struct PopoverView: View {
         }
     }
 
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a folder of victory songs"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.selectFolder(url: url)
+        }
+    }
+
     // MARK: - Stats
 
     private var statsSection: some View {
@@ -127,6 +246,8 @@ struct PopoverView: View {
             statRow(icon: "checkmark.seal", label: "Tickets completed", value: "\(appState.data.session.ticketsCompleted)")
             statRow(icon: "arrow.triangle.2.circlepath", label: "Loops finished", value: "\(appState.data.session.loopsCompleted)")
             statRow(icon: "speaker.wave.3", label: "Victory noise", value: Format.duration(appState.displayedPlaySeconds))
+            statRow(icon: "hand.raised", label: "Permission idle", value: Format.duration(appState.displayedPermissionIdle))
+            statRow(icon: "zzz", label: "Post-ticket idle", value: Format.duration(appState.displayedPostTicketIdle))
             if let top = appState.topSource {
                 HStack {
                     Text("Top tool")
@@ -175,33 +296,27 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Controls
+    // MARK: - Playback mode
 
-    private var controls: some View {
-        HStack {
-            Button {
-                if appState.isPlaying {
-                    appState.stopPlayback(reason: "widget")
-                } else {
-                    appState.resumeFromWidget()
+    private var modeSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("", selection: Binding(
+                get: { appState.data.config.playbackMode },
+                set: { appState.setPlaybackMode($0) }
+            )) {
+                ForEach(PlaybackMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.label).tag(mode)
                 }
-            } label: {
-                Label(playButtonTitle, systemImage: appState.isPlaying ? "stop.fill" : "play.fill")
-                    .frame(maxWidth: .infinity)
             }
-            .disabled(!appState.isPlaying && appState.resolveSoundURL() == nil)
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .labelsHidden()
 
-            Button {
-                appState.resetSession()
-            } label: {
-                Label("Reset session", systemImage: "arrow.counterclockwise")
-            }
+            Text(appState.data.config.playbackMode.supportNote)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var playButtonTitle: String {
-        if appState.isPlaying { return "Stop music" }
-        return appState.data.session.savedResumePosition > 1 ? "Resume music" : "Start music"
     }
 
     // MARK: - Footer
@@ -357,8 +472,6 @@ struct ToolCard: View {
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    // Neutral pill colors: green only for a live, current connection; red only
-    // for genuinely broken config.
     private var statusTint: Color {
         switch status {
         case .connected: return .green
@@ -386,8 +499,7 @@ struct ToolCard: View {
     }
 
     private func runTest() {
-        let message = appState.handleTrigger(event: tool.eventName, source: tool.source)
-        feedback = message
+        feedback = appState.handleEvent(type: .completion, event: tool.eventName, source: tool.source)
     }
 
     private func copySnippet() {
@@ -445,7 +557,7 @@ struct AccountSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Signed in as @\(account.username)")
                 .font(.caption.weight(.medium))
-            Text("\(appState.unsyncedEventCount) unsynced event(s) · syncs tickets, loops, and noise time — never code, prompts, or paths.")
+            Text("\(appState.unsyncedEventCount) unsynced event(s) · syncs tickets, loops, noise, and idle stats — never code, prompts, or paths.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -460,14 +572,14 @@ struct AccountSection: View {
 
     private var signedOutBody: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Optional. Everything works locally without an account — sign in only if you want profiles and leaderboards.")
+            Text("Optional. Everything works locally without an account — sign in only if you want the dashboard, friends, and leaderboards.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Server", text: $serverField)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
-            TextField("Token (from the website's /settings page)", text: $tokenField)
+            TextField("Token (from the website's Settings page)", text: $tokenField)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
             Button(busy ? "Signing in…" : "Sign in") { runSignIn() }

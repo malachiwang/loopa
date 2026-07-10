@@ -106,6 +106,7 @@ enum Persistence {
         var event: String
         var source: String
         var at: Date
+        var type: String? // event type; nil (older entries) means completion
     }
 
     static func loadPendingTriggers() -> [PendingTrigger] {
@@ -122,10 +123,10 @@ enum Persistence {
         return []
     }
 
-    static func recordPendingTrigger(event: String, source: String) {
+    static func recordPendingTrigger(event: String, source: String, type: String = "completion") {
         ensureDirectory()
         var pending = loadPendingTriggers()
-        pending.append(PendingTrigger(event: event, source: source, at: Date()))
+        pending.append(PendingTrigger(event: event, source: source, at: Date(), type: type))
         guard let raw = try? encoder.encode(pending.suffix(200).map { $0 }) else { return }
         try? raw.write(to: pendingURL, options: .atomic)
     }

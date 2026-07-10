@@ -29,7 +29,7 @@ enum Tool: String, CaseIterable {
 
     var blurb: String {
         switch self {
-        case .claude: "Stop hook — fires when Claude finishes a run."
+        case .claude: "Three hooks: Stop (completion), Notification (permission waits), UserPromptSubmit (work start). Powers all playback modes and idle stats."
         case .codex: "notify setting — fires when an agent turn completes."
         case .gemini: "No hook API, so a shell wrapper fires when a run ends."
         case .grok: "Same wrapper trick as Gemini. Lightly tested at best."
@@ -143,13 +143,26 @@ enum IntegrationPaths {
 
 // MARK: - Claude Code (JSON hooks in ~/.claude/settings.json)
 
+/// v0.3 installs three hooks: Stop (completion), Notification (permission
+/// waits — powers permission-alarm mode and permission-idle stats), and
+/// UserPromptSubmit (work start — powers reverse mode and post-ticket idle).
 enum ClaudeIntegration {
-    static var triggerCommand: String {
-        "\(IntegrationPaths.quotedExecutablePath) trigger --event Stop --source claude"
+    static let hookSpecs: [(hookKey: String, args: String)] = [
+        ("Stop", "trigger --event Stop --source claude"),
+        ("Notification", "trigger --event Notification --source claude --type permission_wait_start"),
+        ("UserPromptSubmit", "trigger --event UserPromptSubmit --source claude --type work_start"),
+    ]
+
+    static func command(for args: String) -> String {
+        "\(IntegrationPaths.quotedExecutablePath) \(args)"
     }
 
     static var snippetObject: [String: Any] {
-        ["hooks": ["Stop": [["hooks": [["type": "command", "command": triggerCommand]]]]]]
+        var hooks: [String: Any] = [:]
+        for spec in hookSpecs {
+            hooks[spec.hookKey] = [["hooks": [["type": "command", "command": command(for: spec.args)]]]]
+        }
+        return ["hooks": hooks]
     }
 
     static var snippet: String {
@@ -158,10 +171,10 @@ enum ClaudeIntegration {
         return text
     }
 
-    /// Any loopa Stop trigger counts as ours — including the v0.1 command
-    /// without --source, which Install upgrades in place.
+    /// Any loopa trigger counts as ours — including v0.1/v0.2 commands, which
+    /// Install/Update upgrades in place.
     static func isLoopaCommand(_ cmd: String) -> Bool {
-        cmd.contains("loopa") && cmd.contains("trigger --event Stop")
+        cmd.contains("loopa") && cmd.contains("trigger")
     }
 
     static func status() -> ToolStatus {
@@ -169,17 +182,25 @@ enum ClaudeIntegration {
         guard let raw = try? Data(contentsOf: URL(fileURLWithPath: path)), !raw.isEmpty else {
             return .notConnected
         }
-        guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-            return .invalidConfig
+        guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any] else {
+            return (try? JSONSerialization.jsonObject(with: raw)) == nil ? .invalidConfig : .notConnected
         }
-        guard let cmd = installedCommand(in: root) else { return .notConnected }
-        return cmd == triggerCommand ? .connected : .stalePath
+        var anyLoopa = false
+        var allCurrent = true
+        for spec in hookSpecs {
+            let cmd = loopaCommand(in: hooks, key: spec.hookKey)
+            if cmd != nil { anyLoopa = true }
+            if cmd != command(for: spec.args) { allCurrent = false }
+        }
+        if !anyLoopa { return .notConnected }
+        // Older installs (Stop only) or a moved binary → Update fixes in place.
+        return allCurrent ? .connected : .stalePath
     }
 
-    private static func installedCommand(in root: [String: Any]) -> String? {
-        guard let hooks = root["hooks"] as? [String: Any],
-              let stops = hooks["Stop"] as? [[String: Any]] else { return nil }
-        for entry in stops {
+    private static func loopaCommand(in hooks: [String: Any], key: String) -> String? {
+        guard let entries = hooks[key] as? [[String: Any]] else { return nil }
+        for entry in entries {
             for hook in entry["hooks"] as? [[String: Any]] ?? [] {
                 if let cmd = hook["command"] as? String, isLoopaCommand(cmd) { return cmd }
             }
@@ -187,9 +208,9 @@ enum ClaudeIntegration {
         return nil
     }
 
-    /// Merges the Stop hook into settings.json: creates the file if missing,
+    /// Merges all three hooks into settings.json: creates the file if missing,
     /// backs up before modifying, never removes unrelated keys, idempotent,
-    /// updates a stale Loopa command in place, refuses invalid JSON.
+    /// updates stale Loopa commands in place, refuses invalid JSON.
     static func install() throws -> String {
         let fm = FileManager.default
         let path = IntegrationPaths.claudeSettingsPath
@@ -211,23 +232,40 @@ enum ClaudeIntegration {
             throw LoopaError("The \"hooks\" key in settings.json has an unexpected shape — paste the snippet manually instead.")
         }
         var hooks = root["hooks"] as? [String: Any] ?? [:]
-        if hooks["Stop"] != nil, !(hooks["Stop"] is [[String: Any]]) {
-            throw LoopaError("The hooks.Stop entry has an unexpected shape — paste the snippet manually instead.")
-        }
-        var stops = hooks["Stop"] as? [[String: Any]] ?? []
+        var changed = false
 
-        var existingLocation: (entry: Int, hook: Int)?
-        outer: for (i, entry) in stops.enumerated() {
-            guard let inner = entry["hooks"] as? [[String: Any]] else { continue }
-            for (j, hook) in inner.enumerated() {
-                if let cmd = hook["command"] as? String, isLoopaCommand(cmd) {
-                    if cmd == triggerCommand {
-                        return "Hook already installed in ~/.claude/settings.json."
+        for spec in hookSpecs {
+            if hooks[spec.hookKey] != nil, !(hooks[spec.hookKey] is [[String: Any]]) {
+                throw LoopaError("The hooks.\(spec.hookKey) entry has an unexpected shape — paste the snippet manually instead.")
+            }
+            var entries = hooks[spec.hookKey] as? [[String: Any]] ?? []
+            let wanted = command(for: spec.args)
+
+            var found = false
+            outer: for (i, entry) in entries.enumerated() {
+                guard let inner = entry["hooks"] as? [[String: Any]] else { continue }
+                for (j, hook) in inner.enumerated() {
+                    if let cmd = hook["command"] as? String, isLoopaCommand(cmd) {
+                        found = true
+                        if cmd != wanted {
+                            var inner = inner
+                            inner[j]["command"] = wanted
+                            entries[i]["hooks"] = inner
+                            changed = true
+                        }
+                        break outer
                     }
-                    existingLocation = (i, j)
-                    break outer
                 }
             }
+            if !found {
+                entries.append(["hooks": [["type": "command", "command": wanted]]])
+                changed = true
+            }
+            hooks[spec.hookKey] = entries
+        }
+
+        guard changed else {
+            return "Hooks already installed in ~/.claude/settings.json."
         }
 
         var backupNote = ""
@@ -236,26 +274,14 @@ enum ClaudeIntegration {
         } else {
             try fm.createDirectory(atPath: IntegrationPaths.home + "/.claude", withIntermediateDirectories: true)
         }
-
-        let result: String
-        if let loc = existingLocation {
-            var inner = stops[loc.entry]["hooks"] as! [[String: Any]]
-            inner[loc.hook]["command"] = triggerCommand
-            stops[loc.entry]["hooks"] = inner
-            result = "Updated the existing Loopa hook to this binary.\(backupNote)"
-        } else {
-            stops.append(["hooks": [["type": "command", "command": triggerCommand]]])
-            result = "Hook installed. Run /hooks inside Claude Code to verify.\(backupNote)"
-        }
-
-        hooks["Stop"] = stops
         root["hooks"] = hooks
         let raw = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
         try raw.write(to: url, options: .atomic)
-        return result
+        return "Installed Stop, Notification, and UserPromptSubmit hooks. Run /hooks inside Claude Code to verify.\(backupNote)"
     }
 
-    /// Removes only Loopa's Stop hook. Unrelated hooks and settings stay put.
+    /// Removes Loopa's commands from every hook event key. Unrelated hooks
+    /// and settings stay put.
     static func uninstall() throws -> String {
         let fm = FileManager.default
         let path = IntegrationPaths.claudeSettingsPath
@@ -265,37 +291,39 @@ enum ClaudeIntegration {
         }
         let raw = try Data(contentsOf: url)
         guard var root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-            throw LoopaError("~/.claude/settings.json isn't valid JSON — remove the Loopa entry manually.")
+            throw LoopaError("~/.claude/settings.json isn't valid JSON — remove the Loopa entries manually.")
         }
-        guard var hooks = root["hooks"] as? [String: Any],
-              var stops = hooks["Stop"] as? [[String: Any]] else {
-            return "No Loopa hook found in ~/.claude/settings.json."
+        guard var hooks = root["hooks"] as? [String: Any] else {
+            return "No Loopa hooks found in ~/.claude/settings.json."
         }
 
         var removedAny = false
-        stops = stops.compactMap { entry in
-            guard var inner = entry["hooks"] as? [[String: Any]] else { return entry }
-            let before = inner.count
-            inner.removeAll { hook in
-                (hook["command"] as? String).map(isLoopaCommand) == true
+        for key in Array(hooks.keys) {
+            guard var entries = hooks[key] as? [[String: Any]] else { continue }
+            entries = entries.compactMap { entry in
+                guard var inner = entry["hooks"] as? [[String: Any]] else { return entry }
+                let before = inner.count
+                inner.removeAll { hook in
+                    (hook["command"] as? String).map(isLoopaCommand) == true
+                }
+                let removedHere = inner.count != before
+                if removedHere { removedAny = true }
+                if removedHere, inner.isEmpty { return nil }
+                var entry = entry
+                entry["hooks"] = inner
+                return entry
             }
-            let removedHere = inner.count != before
-            if removedHere { removedAny = true }
-            if removedHere, inner.isEmpty { return nil }
-            var entry = entry
-            entry["hooks"] = inner
-            return entry
+            if entries.isEmpty {
+                hooks.removeValue(forKey: key)
+            } else {
+                hooks[key] = entries
+            }
         }
         guard removedAny else {
-            return "No Loopa hook found in ~/.claude/settings.json."
+            return "No Loopa hooks found in ~/.claude/settings.json."
         }
 
         let backupNote = " Backup saved to \(try IntegrationPaths.backup(path))."
-        if stops.isEmpty {
-            hooks.removeValue(forKey: "Stop")
-        } else {
-            hooks["Stop"] = stops
-        }
         if hooks.isEmpty {
             root.removeValue(forKey: "hooks")
         } else {
@@ -303,7 +331,7 @@ enum ClaudeIntegration {
         }
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
         try out.write(to: url, options: .atomic)
-        return "Removed the Loopa hook from Claude settings.\(backupNote)"
+        return "Removed all Loopa hooks from Claude settings.\(backupNote)"
     }
 }
 

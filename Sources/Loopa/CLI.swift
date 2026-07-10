@@ -5,7 +5,7 @@ import Foundation
 /// app over the local socket and fall back to on-disk state when it's closed.
 enum CLI {
     static let knownCommands: Set<String> = [
-        "trigger", "stop", "status", "volume",
+        "trigger", "stop", "status", "volume", "mode",
         "install-hook", "uninstall-hook", "copy-hook", "test-hook",
         "signin", "signout", "sync",
         "help", "--help", "-h", "version", "--version",
@@ -27,6 +27,8 @@ enum CLI {
             status()
         case "volume":
             volume(Array(args.dropFirst()))
+        case "mode":
+            mode(Array(args.dropFirst()))
         case "install-hook":
             installHook(Array(args.dropFirst()))
         case "uninstall-hook":
@@ -53,14 +55,17 @@ enum CLI {
 
         Usage:
           loopa                                Launch the menu-bar app
-          loopa trigger [--event E] [--source S]
-                                               Count a completion; start/continue the victory sound.
-                                               Sources: claude, codex, gemini, grok, manual.
+          loopa trigger [--event E] [--source S] [--type T]
+                                               Report an agent signal. Types: completion (default),
+                                               work_start, permission_wait_start, permission_wait_end,
+                                               work_end. Sources: claude, codex, gemini, grok, manual.
                                                Default event: Stop. Default source: claude for
                                                event Stop (matches v0.1 hooks), otherwise manual.
           loopa stop                           Stop playback (saves the resume position)
-          loopa status                         Session stats, source breakdown, hook + sync status
+          loopa status                         Session stats, idle stats, source breakdown, hook + sync status
           loopa volume <0-100>                 Set playback volume
+          loopa mode <completion|reverse|permissionAlarm>
+                                               Set the playback mode
           loopa install-hook [--tool claude|codex]
                                                Install the hook (backs up config first)
           loopa uninstall-hook --tool claude|codex
@@ -86,13 +91,33 @@ enum CLI {
         let source = EventSource.normalize(
             value(of: "--source", in: rest) ?? EventSource.defaultSource(forEvent: event)
         )
-        if let reply = LoopaIPC.send(["command": "trigger", "event": event, "source": source]) {
+        let type = EventType.normalize(value(of: "--type", in: rest))
+        if let reply = LoopaIPC.send(["command": "trigger", "event": event, "source": source, "type": type.rawValue]) {
             print(reply["message"] as? String ?? "Triggered.")
             exit(0)
         }
-        Persistence.recordPendingTrigger(event: event, source: source)
-        print("Loopa isn't running — this \(source) completion was recorded as pending.")
-        print("Open Loopa (run `loopa` with no arguments, or open Loopa.app) to count it and start the victory sound.")
+        Persistence.recordPendingTrigger(event: event, source: source, type: type.rawValue)
+        if type == .completion {
+            print("Loopa isn't running — this \(source) completion was recorded as pending.")
+            print("Open Loopa (run `loopa` with no arguments, or open Loopa.app) to count it and start the victory sound.")
+        } else {
+            print("Loopa isn't running — the \(source) \(type.rawValue) signal was recorded (no idle timing while closed).")
+        }
+        exit(0)
+    }
+
+    private static func mode(_ rest: [String]) -> Never {
+        guard let raw = rest.first, let mode = PlaybackMode(rawValue: raw) else {
+            fail("Usage: loopa mode <completion|reverse|permissionAlarm>", code: 64)
+        }
+        if let reply = LoopaIPC.send(["command": "mode", "mode": mode.rawValue]) {
+            print(reply["message"] as? String ?? "Mode set.")
+            exit(0)
+        }
+        var data = Persistence.loadData()
+        data.config.playbackMode = mode
+        Persistence.save(data)
+        print("Loopa isn't running — playback mode saved (\(mode.label)); it will apply next launch.")
         exit(0)
     }
 
@@ -261,9 +286,13 @@ enum CLI {
             "state": "Stopped",
             "sound": soundLabel,
             "soundSource": data.config.soundSource.rawValue,
+            "playbackMode": data.config.playbackMode.rawValue,
             "tickets": data.session.ticketsCompleted,
             "loops": data.session.loopsCompleted,
             "playSeconds": data.session.totalPlaySeconds,
+            "permissionIdleSeconds": data.session.permissionIdleSeconds,
+            "postTicketIdleSeconds": data.session.postTicketIdleSeconds,
+            "permissionPrompts": data.session.permissionPrompts,
             "volume": data.config.volume,
             "resumePosition": data.session.savedResumePosition,
             "sessionStartedAt": ISO8601DateFormatter().string(from: data.session.sessionStartedAt),
@@ -292,9 +321,15 @@ enum CLI {
         print("State:             \(p["state"] as? String ?? "?")")
         let sourceName = (p["soundSource"] as? String) == SoundSourceKind.localFile.rawValue ? "local file" : "built-in"
         print("Current sound:     \(p["sound"] as? String ?? "?") (\(sourceName))")
+        if let mode = p["playbackMode"] as? String, let parsed = PlaybackMode(rawValue: mode) {
+            print("Playback mode:     \(parsed.label)")
+        }
         print("Tickets completed: \(p["tickets"] as? Int ?? 0)")
         print("Loops finished:    \(p["loops"] as? Int ?? 0)")
         print("Victory noise:     \(Format.duration(p["playSeconds"] as? Double ?? 0))")
+        let prompts = p["permissionPrompts"] as? Int ?? 0
+        print("Permission idle:   \(Format.duration(p["permissionIdleSeconds"] as? Double ?? 0)) across \(prompts) prompt\(prompts == 1 ? "" : "s")")
+        print("Post-ticket idle:  \(Format.duration(p["postTicketIdleSeconds"] as? Double ?? 0))")
         print("Volume:            \(Int(p["volume"] as? Double ?? 0))")
         print("Resume position:   \(Format.duration(p["resumePosition"] as? Double ?? 0))")
         if let bySource = p["bySource"] as? [String: Int], !bySource.isEmpty {

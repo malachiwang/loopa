@@ -35,14 +35,21 @@ enum SyncClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let iso = ISO8601DateFormatter()
+        // The complete field list. Nothing else ever goes in: no code, prompts,
+        // outputs, file paths, repo names, or shell history.
         let eventPayloads: [[String: Any]] = events.map { e in
             var payload: [String: Any] = [
                 "event_id": e.eventId,
                 "source": e.source,
                 "event_name": e.eventName,
+                "event_type": e.eventType.rawValue,
                 "occurred_at": iso.string(from: e.occurredAt),
             ]
             if let alias = e.projectAlias { payload["project_alias"] = alias }
+            if let model = e.modelName { payload["model_name"] = model }
+            if let category = e.idleCategory { payload["idle_category"] = category.rawValue }
+            if let idle = e.idleSeconds { payload["idle_seconds"] = Int(idle.rounded()) }
+            if let duration = e.durationSeconds { payload["duration_seconds"] = Int(duration.rounded()) }
             return payload
         }
         let body: [String: Any] = [
@@ -50,6 +57,9 @@ enum SyncClient {
             "stats": [
                 "victory_noise_seconds": Int(lifetime.victoryNoiseSeconds.rounded()),
                 "loops_finished": lifetime.loopsFinished,
+                "permission_idle_seconds": Int(lifetime.permissionIdleSeconds.rounded()),
+                "post_ticket_idle_seconds": Int(lifetime.postTicketIdleSeconds.rounded()),
+                "permission_prompts": lifetime.permissionPrompts,
             ],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)

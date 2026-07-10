@@ -1,49 +1,53 @@
 import Link from "next/link";
+import { currentUser } from "../lib/auth";
 
-export default function Home() {
+export default async function Home() {
+  const user = await currentUser();
   return (
     <>
       <h1>Loopa</h1>
       <p className="tagline">reverse Strava for engineers</p>
 
-      <p>
-        Track AI coding completions.
+      <p style={{ maxWidth: 460 }}>
+        Track coding-agent completions.
         <br />
         Play your victory sound.
         <br />
-        Climb goofy leaderboards.
+        Compare stats with friends.
       </p>
 
-      <p>
-        <Link href="/#download">Get the Mac app</Link> · <Link href="/leaderboard">See the leaderboard</Link>
+      <p className="row" style={{ marginTop: "1.2rem" }}>
+        <Link className="cta" href="/download">
+          Download for macOS
+        </Link>
+        <Link className="cta secondary" href="/leaderboard">
+          View leaderboard
+        </Link>
+        {user && (
+          <Link className="cta secondary" href="/dashboard">
+            Your dashboard
+          </Link>
+        )}
       </p>
 
+      <h2>How it works</h2>
       <div className="panel">
-        <strong>How it works</strong>
         <ol className="steps">
-          <li>Claude Code, Codex, Gemini CLI, or Grok finishes a run.</li>
-          <li>Loopa plays your victory sound. It keeps looping until you stop it. That&apos;s the joke.</li>
-          <li>The ticket counts. Another run while the music plays? Also counts. Music doesn&apos;t restart.</li>
-          <li>Sign in (optional) and your completion stats land here.</li>
+          <li>Claude Code, Codex, Gemini CLI, or Grok finishes a run and pings the Loopa menu-bar app.</li>
+          <li>Your victory sound plays. It loops until you stop it. That&apos;s the whole joke.</li>
+          <li>
+            Loopa counts tickets, loops, victory noise — and how long you left the agent hanging on permission
+            prompts.
+          </li>
+          <li>Sign in (optional) and your stats land on the dashboard, your profile, and some goofy leaderboards.</li>
         </ol>
       </div>
 
-      <h2 id="download">Download</h2>
-      <p>
-        Loopa is a native Mac menu-bar app. Build it from source (Apple Silicon or Intel, macOS 13+):
-      </p>
-      <pre>{`git clone <this repo> loopa && cd loopa
-swift build -c release
-.build/release/loopa`}</pre>
-      <p className="muted small">
-        The full setup guide — hook installation for each coding tool included — is in the repo README.
-      </p>
-
-      <h2>Privacy</h2>
-      <p className="muted">
-        Loopa never uploads your code, prompts, repository contents, raw local file paths, or selected audio
-        files. If you sign in, Loopa syncs lightweight completion stats and event metadata — event IDs, tool
-        names, event names, timestamps — for profiles and leaderboards. Signed out, nothing leaves your machine.
+      <h2>Privacy, short version</h2>
+      <p className="muted small" style={{ maxWidth: 620 }}>
+        Loopa never uploads code, prompts, outputs, repository contents, file paths, or audio files. Signed out,
+        it makes zero network requests. Signed in, it syncs event metadata and counters. Full text:{" "}
+        <Link href="/privacy">privacy policy</Link>.
       </p>
     </>
   );

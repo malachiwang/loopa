@@ -1,23 +1,93 @@
 import Link from "next/link";
-import { formatNoise, leaderboard } from "../../lib/db";
+import { BOARD_GROUPS, formatNoise, leaderboard, type BoardKey, type ProfileStats } from "../../lib/db";
+import { currentUser } from "../../lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export default async function LeaderboardPage() {
-  const rows = leaderboard();
+const ALL_KEYS = new Set<string>([...BOARD_GROUPS.flatMap((g) => g.boards.map((b) => b.key)), "friends"]);
+
+function metric(board: BoardKey, row: ProfileStats): string {
+  switch (board) {
+    case "streak":
+      return `${row.current_streak_days}d`;
+    case "permission":
+      return row.avg_permission_response_seconds != null ? formatNoise(row.avg_permission_response_seconds) : "—";
+    case "loops":
+      return String(row.loops_finished);
+    case "noise":
+      return formatNoise(row.victory_noise_seconds);
+    case "idle":
+      return formatNoise(row.post_ticket_idle_seconds);
+    case "claude":
+    case "codex":
+    case "gemini":
+    case "grok":
+      return String(row.source_counts[board] ?? 0);
+    default:
+      return String(row.tickets_completed);
+  }
+}
+
+const METRIC_LABEL: Record<string, string> = {
+  tickets: "Tickets",
+  friends: "Tickets",
+  streak: "Streak",
+  permission: "Avg response",
+  loops: "Loops",
+  noise: "Noise",
+  idle: "Idle",
+  claude: "Claude tickets",
+  codex: "Codex tickets",
+  gemini: "Gemini tickets",
+  grok: "Grok tickets",
+};
+
+export default async function LeaderboardPage({ searchParams }: { searchParams: Promise<{ board?: string }> }) {
+  const params = await searchParams;
+  const board = (ALL_KEYS.has(params.board ?? "") ? params.board : "tickets") as BoardKey;
+  const viewer = await currentUser();
+  const rows = leaderboard(board, viewer);
+  const activeNote = BOARD_GROUPS.flatMap((g) => g.boards).find((b) => b.key === board)?.note;
 
   return (
     <>
       <h1>Leaderboard</h1>
-      <p className="muted">
-        Ranked by tickets completed. Victory noise is listed but doesn&apos;t rank — leaving the music on all
-        night is dedication, not productivity.
+      <p className="muted small">
+        Ranked by tickets by default. Victory noise never ranks the main board — leaving music on all night is
+        dedication, not productivity.
       </p>
+
+      {BOARD_GROUPS.map((group) => (
+        <div key={group.group}>
+          <h2>{group.group}</h2>
+          <div className="pills">
+            {group.boards.map((b) => (
+              <Link key={b.key} href={`/leaderboard?board=${b.key}`}>
+                <span className={`pill${board === b.key ? " active" : ""}`}>{b.label}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      ))}
+      {viewer && (
+        <div>
+          <h2>Personal</h2>
+          <div className="pills">
+            <Link href="/leaderboard?board=friends">
+              <span className={`pill${board === "friends" ? " active" : ""}`}>Friends</span>
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {activeNote && <p className="faint small">{activeNote}</p>}
 
       {rows.length === 0 ? (
         <div className="panel">
-          <p>
-            Nobody here yet. <Link href="/login">Sign in</Link>, connect the app, close a ticket.
+          <p className="muted small" style={{ margin: 0 }}>
+            {board === "friends"
+              ? "No friends with stats yet. Send some requests on the Friends page."
+              : "Nobody on this board yet. Be the first; nobody will be impressed, but it will be recorded."}
           </p>
         </div>
       ) : (
@@ -26,10 +96,10 @@ export default async function LeaderboardPage() {
             <tr>
               <th>#</th>
               <th>User</th>
-              <th>Tickets</th>
-              <th>Streak</th>
-              <th>Victory noise</th>
-              <th>Loops</th>
+              <th className="num">{METRIC_LABEL[board]}</th>
+              <th className="num">Streak</th>
+              <th className="num">Noise</th>
+              <th className="num">Loops</th>
               <th>Top tool</th>
             </tr>
           </thead>
@@ -40,10 +110,10 @@ export default async function LeaderboardPage() {
                 <td>
                   <Link href={`/profile/${row.username}`}>@{row.username}</Link>
                 </td>
-                <td>{row.tickets_completed}</td>
-                <td>{row.current_streak_days}d</td>
-                <td>{formatNoise(row.victory_noise_seconds)}</td>
-                <td>{row.loops_finished}</td>
+                <td className="num">{metric(board, row)}</td>
+                <td className="num">{row.current_streak_days}d</td>
+                <td className="num">{formatNoise(row.victory_noise_seconds)}</td>
+                <td className="num">{row.loops_finished}</td>
                 <td>{row.favorite_tool ?? "—"}</td>
               </tr>
             ))}
