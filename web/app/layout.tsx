@@ -24,7 +24,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <Link href="/leaderboard">Leaderboard</Link>
             {user && <Link href="/activity">Activity</Link>}
             {user && <Link href="/friends">Friends</Link>}
-            <Link href="/download">Download</Link>
             <span className="spacer" />
             {user ? (
               <Link href="/settings">@{user.username}</Link>

@@ -192,6 +192,8 @@ struct LoopaSession: Codable {
     var permissionIdleSeconds: Double = 0
     var postTicketIdleSeconds: Double = 0
     var permissionPrompts: Int = 0
+    var goalTickets: Int?
+    var goalReachedNotified: Bool = false
 
     init() {}
 
@@ -209,6 +211,8 @@ struct LoopaSession: Codable {
         permissionIdleSeconds = try c.decodeIfPresent(Double.self, forKey: .permissionIdleSeconds) ?? 0
         postTicketIdleSeconds = try c.decodeIfPresent(Double.self, forKey: .postTicketIdleSeconds) ?? 0
         permissionPrompts = try c.decodeIfPresent(Int.self, forKey: .permissionPrompts) ?? 0
+        goalTickets = try c.decodeIfPresent(Int.self, forKey: .goalTickets)
+        goalReachedNotified = try c.decodeIfPresent(Bool.self, forKey: .goalReachedNotified) ?? false
     }
 }
 

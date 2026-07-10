@@ -5,7 +5,7 @@ import Foundation
 /// app over the local socket and fall back to on-disk state when it's closed.
 enum CLI {
     static let knownCommands: Set<String> = [
-        "trigger", "stop", "status", "volume", "mode",
+        "trigger", "stop", "status", "volume", "mode", "goal",
         "install-hook", "uninstall-hook", "copy-hook", "test-hook",
         "signin", "signout", "sync",
         "help", "--help", "-h", "version", "--version",
@@ -17,7 +17,7 @@ enum CLI {
             printHelp()
             exit(0)
         case "version", "--version":
-            print("loopa 0.2.0")
+            print("loopa 0.4.0")
             exit(0)
         case "trigger":
             trigger(Array(args.dropFirst()))
@@ -29,6 +29,8 @@ enum CLI {
             volume(Array(args.dropFirst()))
         case "mode":
             mode(Array(args.dropFirst()))
+        case "goal":
+            goal(Array(args.dropFirst()))
         case "install-hook":
             installHook(Array(args.dropFirst()))
         case "uninstall-hook":
@@ -66,6 +68,7 @@ enum CLI {
           loopa volume <0-100>                 Set playback volume
           loopa mode <completion|reverse|permissionAlarm>
                                                Set the playback mode
+          loopa goal <n|off>                   Set a session ticket goal (a ritual, not a manager)
           loopa install-hook [--tool claude|codex]
                                                Install the hook (backs up config first)
           loopa uninstall-hook --tool claude|codex
@@ -103,6 +106,23 @@ enum CLI {
         } else {
             print("Loopa isn't running — the \(source) \(type.rawValue) signal was recorded (no idle timing while closed).")
         }
+        exit(0)
+    }
+
+    private static func goal(_ rest: [String]) -> Never {
+        guard let raw = rest.first, raw == "off" || Int(raw) != nil else {
+            fail("Usage: loopa goal <n|off>", code: 64)
+        }
+        let value: Int? = raw == "off" ? nil : Int(raw)
+        if let reply = LoopaIPC.send(["command": "goal", "value": value ?? 0]) {
+            print(reply["message"] as? String ?? "Goal set.")
+            exit(0)
+        }
+        var data = Persistence.loadData()
+        data.session.goalTickets = value.flatMap { $0 > 0 ? $0 : nil }
+        data.session.goalReachedNotified = false
+        Persistence.save(data)
+        print("Loopa isn't running — goal saved; it will apply next launch.")
         exit(0)
     }
 
@@ -323,6 +343,9 @@ enum CLI {
         print("Current sound:     \(p["sound"] as? String ?? "?") (\(sourceName))")
         if let mode = p["playbackMode"] as? String, let parsed = PlaybackMode(rawValue: mode) {
             print("Playback mode:     \(parsed.label)")
+        }
+        if let goal = p["goalTickets"] as? Int {
+            print("Session goal:      \(p["tickets"] as? Int ?? 0)/\(goal) tickets")
         }
         print("Tickets completed: \(p["tickets"] as? Int ?? 0)")
         print("Loops finished:    \(p["loops"] as? Int ?? 0)")

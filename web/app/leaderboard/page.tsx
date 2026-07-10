@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { BOARD_GROUPS, formatNoise, leaderboard, type BoardKey, type ProfileStats } from "../../lib/db";
+import { BOARD_GROUPS, formatNoise, leaderboard, weeklyChaosScore, type BoardKey, type ProfileStats } from "../../lib/db";
+import { computeRatings } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,14 @@ function metric(board: BoardKey, row: ProfileStats): string {
       return formatNoise(row.victory_noise_seconds);
     case "idle":
       return formatNoise(row.post_ticket_idle_seconds);
+    case "weeklychaos":
+      return formatNoise(weeklyChaosScore(row.user_id));
+    case "level":
+      return `Lv ${computeRatings(row).level}`;
+    case "chaos":
+      return String(computeRatings(row).chaosIndex);
+    case "badges":
+      return String(row.badge_count);
     case "claude":
     case "codex":
     case "gemini":
@@ -36,6 +45,10 @@ const METRIC_LABEL: Record<string, string> = {
   loops: "Loops",
   noise: "Noise",
   idle: "Idle",
+  weeklychaos: "Chaos (7d)",
+  level: "Level",
+  chaos: "Chaos Index",
+  badges: "Badges",
   claude: "Claude tickets",
   codex: "Codex tickets",
   gemini: "Gemini tickets",

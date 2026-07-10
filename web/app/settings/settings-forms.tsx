@@ -63,6 +63,109 @@ export function ProfileForm({
   );
 }
 
+const FLAG_LABELS: { key: string; label: string; hint: string }[] = [
+  { key: "show_ratings", label: "Show engineer rating & archetype publicly", hint: "The fake-serious grades and your archetype." },
+  { key: "show_badges", label: "Show badges publicly", hint: "Badge list on profile, unlocks in the activity feed." },
+  { key: "show_breakdown", label: "Show tool breakdown publicly", hint: "Top tool and per-tool boards." },
+  { key: "show_usage", label: "Show usage/cost estimates publicly", hint: "Off by default. Currently mostly 'unavailable' anyway." },
+  { key: "on_leaderboards", label: "Appear on leaderboards", hint: "All public boards. Off means invisible everywhere ranked." },
+  { key: "on_chaos_boards", label: "Appear on chaos boards", hint: "Loops, noise, idle, weekly chaos — the fun-shame section." },
+];
+
+export function PersonalityForm({ initial }: { initial: Record<string, boolean> }) {
+  const router = useRouter();
+  const [flags, setFlags] = useState(initial);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const res = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(flags),
+    });
+    setMessage(res.ok ? "Saved." : "Save failed.");
+    setBusy(false);
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={submit}>
+      {FLAG_LABELS.map(({ key, label, hint }) => (
+        <p key={key} style={{ margin: "0.45rem 0" }}>
+          <label style={{ display: "flex", gap: "0.5rem", alignItems: "baseline", textTransform: "none", letterSpacing: 0, fontSize: "0.88rem", color: "var(--text)" }}>
+            <input
+              type="checkbox"
+              checked={flags[key] ?? false}
+              onChange={(e) => setFlags({ ...flags, [key]: e.target.checked })}
+              style={{ width: "auto" }}
+            />
+            <span>
+              {label}
+              <br />
+              <span className="faint small">{hint}</span>
+            </span>
+          </label>
+        </p>
+      ))}
+      <p className="row" style={{ marginTop: "0.9rem", marginBottom: 0 }}>
+        <button type="submit" disabled={busy}>
+          Save visibility
+        </button>
+        {message && <span className="ok">{message}</span>}
+      </p>
+    </form>
+  );
+}
+
+export function PasswordForm({ hasPassword }: { hasPassword: boolean }) {
+  const router = useRouter();
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const res = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    const body = await res.json().catch(() => ({}));
+    setMessage(res.ok ? "Password set." : (body.error ?? "Failed."));
+    setPassword("");
+    setBusy(false);
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <label htmlFor="password">{hasPassword ? "Change password" : "Set a password"}</label>
+      {!hasPassword && (
+        <p className="faint small" style={{ margin: "0 0 0.4rem" }}>
+          This account predates passwords and currently signs in by access token. Set one to use the normal sign-in.
+        </p>
+      )}
+      <p className="row" style={{ margin: 0 }}>
+        <input
+          id="password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          style={{ maxWidth: 240 }}
+        />
+        <button type="submit" disabled={busy || password.length < 4}>
+          Save
+        </button>
+        {message && <span className="muted small">{message}</span>}
+      </p>
+    </form>
+  );
+}
+
 export function TokenPanel({ token }: { token: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);

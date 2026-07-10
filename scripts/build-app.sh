@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+VERSION=$(cat VERSION)
 swift build -c release
 
 APP="dist/Loopa.app"
@@ -29,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>__VERSION__</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
@@ -39,6 +40,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+sed -i '' "s/__VERSION__/${VERSION}/" "$APP/Contents/Info.plist"
 
 codesign --force -s - "$APP" >/dev/null 2>&1 || true
 

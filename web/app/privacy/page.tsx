@@ -43,11 +43,22 @@ export default function PrivacyPage() {
         </ol>
       </div>
 
+      <h2>Profiles, badges, ratings, archetypes</h2>
+      <p className="muted small" style={{ maxWidth: 640 }}>
+        Your profile may show your username, display name, bio, public stats, badges, an engineer rating, and an
+        archetype. Ratings and archetypes are computed from your Loopa stats and exist for jokes — they are not a
+        skill assessment and must not be treated as one. Every one of these is controllable in{" "}
+        <Link href="/settings">settings</Link>: hide ratings, hide badges, hide the tool breakdown, or leave
+        leaderboards (all of them, or just the chaos ones) entirely.
+      </p>
+
       <h2>Visibility</h2>
       <p className="muted small" style={{ maxWidth: 640 }}>
         Your profile is public by default and can be set to friends-only or private in{" "}
-        <Link href="/settings">settings</Link>. Leaderboards and the activity feed respect that setting. Friends
-        features show your stats to accepted friends according to it.
+        <Link href="/settings">settings</Link>. Leaderboards and the activity feed respect that setting — private
+        profiles appear nowhere, friends-only stats are shown only to accepted friends, and leaderboards only
+        include users who have opted in. Badge unlocks appear in the activity feed only if your badges are public.
+        Usage/cost estimates are not public by default.
       </p>
 
       <h2>Usage &amp; cost stats are approximate</h2>

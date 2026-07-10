@@ -1,149 +1,112 @@
-# Loopa 🎶
+# Loopa 🎶 — v0.4
 
 > **reverse Strava for engineers**
 
-Loopa is a native Mac menu-bar companion for AI coding agents. When Claude Code, Codex, Gemini CLI, or Grok finishes a run, it pokes Loopa. Loopa plays your victory sound, loops it until *you* turn it off, and tallies what actually happened: tickets completed, loops endured, victory-noise time — and, separately, how long you left an agent hanging on a permission prompt versus how long you ignored a finished run.
+Loopa is a native Mac menu-bar companion for AI coding agents. When Claude Code, Codex, Gemini CLI, or Grok finishes a run, it pokes Loopa. Loopa plays your victory sound, loops it until *you* turn it off, and tallies what actually happened: tickets completed, loops endured, victory noise — and, separately, how long you left an agent hanging on a permission prompt versus how long you ignored a finished run.
 
-The joke, and the feature: if an agent finishes another ticket while the music is already playing, the song does **not** restart. It keeps going, and Loopa counts another ticket. Strava measures your effort. Loopa measures how long the machines have been doing your job.
+The joke, and the feature: if an agent finishes another ticket while the music is already playing, the song does **not** restart. It keeps going, and Loopa counts another ticket.
 
-Optionally, sign into the Loopa website for a dashboard, a profile with a bio, friends, an activity feed, and several goofy leaderboards. The app is fully usable without an account — signed out, nothing ever leaves your machine.
+The optional website adds the social layer: a dashboard, profiles with bios, friends, activity, weekly recaps, badges, archetypes, deliberately unserious engineer ratings, and several categories of leaderboard. The app is fully usable without an account — signed out, nothing ever leaves your machine.
 
 ## Requirements
 
-- macOS 13 or later (Apple Silicon or Intel)
-- Xcode Command Line Tools (Swift 5.9+): `xcode-select --install`
-- For the optional website: Node.js 24+ (uses the built-in `node:sqlite` — no other services)
+- macOS 13+ (Apple Silicon or Intel), Xcode Command Line Tools (`xcode-select --install`)
+- Website (optional): Node.js 24+ (built-in `node:sqlite`; no other services)
 
-## Install & run the Mac app
+## Build & run (developers)
 
 ```sh
 git clone <this repo> loopa && cd loopa
 swift build -c release
-.build/release/loopa            # launches the menu-bar app (music note icon)
+.build/release/loopa              # menu-bar app (music note icon)
+ln -s "$(pwd)/.build/release/loopa" /usr/local/bin/loopa   # optional CLI on PATH
 ```
 
-Optionally put the CLI on your PATH:
+### Package a DMG
 
 ```sh
-ln -s "$(pwd)/.build/release/loopa" /usr/local/bin/loopa
+./scripts/build-app.sh            # dist/Loopa.app (menu-bar only, no Dock icon)
+./scripts/package-dmg.sh          # dist/Loopa-<VERSION>.dmg via hdiutil
+./scripts/package-dmg.sh --publish  # also copies it to web/public/downloads/,
+                                    # which makes the website's download button live
 ```
 
-Or build a double-clickable app bundle (menu-bar only, no Dock icon): `./scripts/build-app.sh && open dist/Loopa.app`. There's no hosted .dmg yet — the repo is private and the app isn't signed/notarized; the website's Download page says exactly that instead of pretending.
+The version comes from the `VERSION` file (single source: DMG name, app bundle `CFBundleShortVersionString`, and `loopa version`). Without `CODESIGN_IDENTITY` set, builds are ad-hoc signed and the script says so — Gatekeeper will prompt once on first open. Signing/notarization, a hosted DMG with version history, and an in-app update check are the planned distribution path.
 
-## Sound
+The website's homepage owns the user-facing download story: if a DMG exists under `web/public/downloads/` the button links to it; otherwise it's visibly disabled. Build-from-source instructions live here in the README only — the public site never tells users to clone anything.
 
-**Loopa works immediately.** First launch uses **Loopa Ping**, a short built-in chime synthesized on first use (the repo ships zero audio assets — nothing to license, and no, the default is not "Never Gonna Give You Up"; a rickroll preset only ever makes sense later, legally, through a connected music provider).
+## Sound & playback
 
-The popover shows the current sound music-player-style: cover art (embedded album art from MP3/M4A metadata when present, a clean placeholder otherwise — files without art are normal, not an error), plus a scrubber with position and duration. The scrubber is draggable to seek; the saved resume position lines up with it.
+First launch uses **Loopa Ping**, a synthesized built-in chime (zero audio assets shipped, nothing to license). The popover is music-player-shaped: cover art (embedded album art when a file has it, clean placeholder otherwise), a draggable scrubber with position/duration, and a resume position that survives stops and restarts.
 
-Sound sources:
+Sources: built-in ping · local file · **folder playlist** (repeat one / in order / shuffle, plus "new track per ticket"). Apple Music shows as *coming soon* (MusicKit needs a signed, entitlement-provisioned bundle — not faked), Spotify as *future*. Music providers are never a sign-in method.
 
-| Source | Status |
-|---|---|
-| Loopa Ping (built-in) | ✅ default |
-| Local file | ✅ |
-| Local folder playlist | ✅ new in v0.3 |
-| Apple Music | ⏳ coming soon (needs a signed bundle + MusicKit entitlement — not faked) |
-| Spotify | 🔮 future |
+**Playback modes:** Completion (classic — silent while agents work, loop when done) works with every tool. Reverse (music *while* the agent works) and Permission alarm (rings only while an agent waits on a prompt) are Claude Code-only, because only Claude emits the needed signals; the UI says so plainly.
 
-**Folder playlists:** pick a folder and choose what happens when a track ends — **Repeat one**, **In order** (alphabetical, wraps around), or **Shuffle** (random different track). The **"New track per ticket"** checkbox picks a fresh track on each trigger instead of resuming the last one; leave it off and shuffle only rotates when a song finishes, which in practice means roughly one song per work session.
+**Session ritual:** set an optional ticket goal (popover footer, or `loopa goal 5`). The stats box shows progress; hitting the goal sends one dry notification. Reset session clears it.
 
-Apple Music and Spotify are music providers, not sign-in methods — account identity (the website) and music sources (the app) stay separate.
+## Idle stats
 
-## Playback modes
+Two kinds of wasted time, tracked separately, both estimates (capped 4h/window, measured to the next agent signal):
 
-| Mode | Behavior | Works with |
-|---|---|---|
-| **Completion** | Silent while the agent works; play when it finishes; loop until you stop it. Classic Loopa. | every connected tool |
-| **Reverse** | Play *while* the agent works — a "still running" indicator. Stops on completion. | Claude Code only (needs the work-start signal) |
-| **Permission alarm** | Quiet during normal work; rings when the agent is waiting on a permission prompt; stops when you respond. | Claude Code only (needs the Notification hook) |
-
-The mode picker is in the popover (or `loopa mode <completion|reverse|permissionAlarm>`). The UI states plainly which tools each mode works with — Codex/Gemini/Grok only report completions today, so reverse and alarm can't pretend to work there.
-
-## Idle stats: permission idle vs post-ticket idle
-
-Loopa tracks two kinds of wasted time, separately:
-
-- **Permission idle** — the agent asked for permission and sat waiting. Measured from Claude's Notification hook until the next signal from that agent (your next prompt, or the run finishing). It's an estimate, capped at 4h per window.
-- **Post-ticket idle** — the agent finished and *you* didn't notice. Measured from a completion until you stop the music or send the next prompt.
-
-Both show in the popover, `loopa status`, and (if you sync) the dashboard. If you rack up a lot of permission idle in trusted workspaces, the dashboard suggests reviewing per-project permission settings — deliberately, never "just grant everything".
+- **Permission idle** — the agent asked, you were elsewhere.
+- **Post-ticket idle** — the agent finished, you didn't notice.
 
 ## CLI
 
 ```sh
 loopa trigger [--event E] [--source S] [--type T]   # report an agent signal
-loopa stop | status | volume 40 | mode reverse
-loopa install-hook --tool claude|codex               # install hooks (backs up config first)
-loopa uninstall-hook --tool claude|codex             # remove only Loopa's hooks (with backup)
-loopa copy-hook --tool claude|codex|gemini|grok      # print + copy the setup snippet
-loopa test-hook --tool <tool>                        # fire a test trigger (never edits config)
+loopa stop | status | volume 40 | mode reverse | goal 5
+loopa install-hook / uninstall-hook --tool claude|codex   # with timestamped backups
+loopa copy-hook / test-hook --tool claude|codex|gemini|grok
 loopa signin --server URL --token TOKEN | signout | sync
 ```
 
-Event types: `completion` (default), `work_start`, `permission_wait_start`, `permission_wait_end`, `work_end`. Sources: `claude`, `codex`, `gemini`, `grok`, `manual`. Bare `loopa trigger --event Stop` (the v0.1 hook command) still counts as a claude completion.
+Types: `completion` (default), `work_start`, `permission_wait_start`, `permission_wait_end`, `work_end`. Bare `loopa trigger --event Stop` (the v0.1 hook command) still counts as a claude completion. Hook setup per tool is unchanged from v0.3 (popover → Coding tools; Claude installs Stop + Notification + UserPromptSubmit; Codex gets a `notify` line; Gemini/Grok are honest shell wrappers with real detection).
 
-If the app isn't running, nothing silently fails: completions queue as pending (counted next launch), other signals are recorded without invented idle timings, and `status`/`volume`/`mode`/`signin`/`sync` work against on-disk state.
-
-## Connecting your coding tools
-
-Popover → **Coding tools**. Each card shows a genuinely detected status (Connected / Not connected / Stale path / Manual setup / Experimental / Invalid config) with Install/Update, Test, Copy snippet, and Remove where applicable. Test never touches config. Every automatic edit makes a timestamped backup and preserves unrelated settings.
-
-- **Claude Code** — Install merges **three** hooks into `~/.claude/settings.json`: `Stop` (completion), `Notification` (permission waits), `UserPromptSubmit` (work start). That's what powers all three playback modes and both idle stats. Verify with `/hooks` inside Claude Code. Idempotent; upgrades v0.1/v0.2 installs in place; refuses invalid JSON; Remove strips only Loopa's entries from every hook key.
-- **Codex** — one `notify` line at the top of `~/.codex/config.toml` (completion signal only). An existing non-Loopa notify command is never overwritten.
-- **Gemini CLI / Grok** — honest shell wrappers (the sound fires when a run ends); Grok is marked experimental. Detection scans your shell profile — the card only says Connected when the wrapper is really there.
-
-## Website: dashboard, friends, leaderboards
+## Website
 
 ```sh
 cd web && npm install && npm run dev   # http://localhost:3000
 ```
 
-- **/dashboard** — the heart of the logged-in experience: today's tickets, permission idle, post-ticket idle, top tool; all-time stats; usage cards (top model says "Unknown" and API-equivalent cost says "unavailable" until real model/token data exists — Loopa doesn't guess); recent activity; your rank.
-- **/leaderboard** — categories grouped as **Productive** (tickets, streak, fastest permission response), **Chaotic** (loops endured, victory noise, post-ticket idle — labeled as the wall of shame, not productivity), and **By tool** (Claude/Codex/Gemini/Grok), plus a friends board. Default ranking is tickets with streak as tiebreaker; victory noise never ranks the main board.
-- **/profile/[username]** — display name, bio, joined date, stats, recent public activity.
-- **/friends** — friend requests (send/accept/decline), friends list, friends leaderboard.
-- **/activity** — summarized feed ("@malachi completed 8 tickets", "waited 2m 14s across 1 permission prompt", "is on a 2-day streak"). Never project names, paths, prompts, or code.
-- **/settings** — profile (display name, bio, visibility: public / friends-only / private), app token (view + regenerate), and plain-language notes on what's controlled app-side.
-- **/download**, **/privacy**, **/terms**.
+**Accounts (dev mode):** username + password, scrypt-hashed, stored in the local SQLite database (`web/data/loopa.db`, gitignored). `/login` has normal Sign in / Create account panels; creating an account lands on the dashboard. Accounts created before v0.4 have no password — they sign in with their access token ("Use access token instead" on the login page), then set a password in Settings. Google/Apple sign-in is the plan for a hosted deployment.
 
-Auth is still dev-mode (username = account, documented on the login page); the UI is shaped for Google/Apple sign-in later. Storage is SQLite via `node:sqlite` at `web/data/loopa.db` (gitignored); v0.2 databases migrate in place.
+**The personality layer** (all computed from stats Loopa already has; nothing invented):
 
-### Sync semantics
+- **Engineer ratings** — letter grades (S–D, or "?" when data is missing) for Completion Rate, Permission Reflex, Loop Endurance, Idle Goblin Risk, Tool Diversity, and more, plus a level and a 0–100 Chaos Index. Formulas are a few lines each, documented in `web/lib/personality.ts`, and chosen by vibes. Every rating view carries the disclaimer: fake-serious, not for hiring/firing/managers. Automation Trust and Review Discipline show "?" because Loopa genuinely can't detect them.
+- **Archetypes** — Permission Goblin, Loop Monk, Silent Assassin, Night Shift Gremlin, The Human Bottleneck, Agent Polyglot, Chaos Engineer, Agent Wrangler… first matching rule wins; under 3 tickets you're an Uncalibrated Gremlin. "Night" is a UTC window (~2 AM in US timezones) — approximate on purpose.
+- **Badges** — 12 derived achievements (First Loop, Loop Prisoner, Actually Working, Touch Grass, Reflex Arc, Social Looper…). Awarding is idempotent (`UNIQUE(user_id, badge_key)`); unlocks appear in the activity feed if your badges are public. The Rickroll Incident and False Productivity are deliberately absent — the data they'd need (track identity, agent runtime) doesn't sync, so they can't be awarded honestly.
+- **Profile cards** — the shareable stat card on your profile, dashboard, and `/profile/<username>/card`, with a copy-link button. Respects visibility.
+- **Weekly recap** (`/recap`) — completions, victory noise (from playback events), permission/post-ticket idle, top tool, most chaotic day, new badges, archetype. Good empty state when the week was quiet.
+- **Friend comparisons** — the Friends page adds "you vs your circle this week" with dry callouts (ticket gaps, fastest permission reflex, the circle's current Loop Monk).
+- **Leaderboards** — Productive (tickets/streak/permission reflex), Chaotic (loops, noise, post-ticket idle a.k.a. the wall of shame, weekly chaos), Identity (level, Chaos Index, badge count), By tool, and Friends. The main board still ranks by tickets — never victory noise.
 
-Opt-in by signing in; auto-syncs after each event plus a manual **Sync now**. Offline events queue locally (capped at 500). Idempotent end to end: event UUIDs dedupe server-side, lifetime counters MAX-merge, and re-syncing can never double-count. The server drops malformed events and future timestamps, and caps 500 events per request. No serious anti-cheat — padding your ticket count only devalues your own victory noise.
+**Settings** control all of it: profile visibility (public/friends/private) as the outer gate, plus per-feature toggles (ratings, badges, tool breakdown, usage/cost — off by default, leaderboards overall, chaos boards separately), password management, and the app token (view/regenerate).
+
+Internal plan flags exist (`users.plan`, everyone `'full'`) so future Free/Pro/Teams tiers have somewhere to land; nothing checks them and there are no payments, paywalls, or upgrade buttons.
 
 ## Privacy
 
-**Loopa never uploads your code, prompts, model outputs, repository contents, raw local file paths, or selected audio files.** The sync payload per event is exactly: `event_id`, `source`, `event_name`, `event_type`, `occurred_at`, and optional `idle_category`/`idle_seconds`/`duration_seconds`/`model_name`/`project_alias` — plus five lifetime counters. The server database has no columns where anything else could land. Signed out, the app makes zero network requests. Full text lives at `/privacy` on the website.
-
-Local state: `~/Library/Application Support/Loopa/` (`state.json`, `events.json`, `events.log`, the generated `loopa-ping.wav`, and the CLI socket).
+**Loopa never uploads code, prompts, model outputs, repository contents, raw local file paths, or selected audio files.** Per event, sync sends exactly: `event_id`, `source`, `event_name`, `event_type`, `occurred_at`, and optional `idle_category` / `idle_seconds` / `duration_seconds` / `model_name` / `project_alias` — plus five lifetime counters. The server schema has no columns where anything else could land. Signed out, zero network requests. Ratings/archetypes/badges are computed from those numbers and follow your visibility settings. Full text: `/privacy` (and `/terms` for the "don't use joke grades in performance reviews" clause).
 
 ## Manual test flow
 
-1. Launch Loopa; confirm **Loopa Ping** with placeholder cover and a `–:––`→`2:12`-style scrubber.
-2. `loopa trigger --event Stop --source claude` — ping starts looping; scrubber moves.
-3. Trigger again while playing — no restart; ticket count increments.
-4. Stop from the popover; trigger again — resumes from the saved position (matching the scrubber).
-5. Pick a folder playlist; confirm tracks advance per the selected mode and cover art appears where files have it.
-6. `loopa mode reverse`, then `--type work_start` (music on) and a completion (music off).
-7. `loopa mode permissionAlarm`, then `--type permission_wait_start` (alarm) and `--type work_start` (silence); check `loopa status` shows permission idle and post-ticket idle separately.
-8. Test all four tool cards; run the web app; sign in; sync; confirm dashboard/profile/leaderboard update; sync again and confirm `0 new`.
+1. Launch Loopa; trigger; confirm ping loops, scrubber moves, repeated triggers don't restart, stop/resume works.
+2. `loopa goal 2`, trigger twice, get the one dry notification.
+3. `./scripts/package-dmg.sh --publish`, run the website, confirm the homepage download button serves the DMG.
+4. Create an account at `/login`, land on `/dashboard`, see ratings/archetype/badges appear as data arrives.
+5. Sync (`loopa signin` + `loopa sync`), re-sync, confirm `0 new` and no badge re-awards.
+6. Add a friend, check the weekly comparison, flip visibility toggles and watch boards/profiles respect them.
 
 ## Current limitations
 
-- Reverse and permission-alarm modes are Claude Code-only — other tools don't emit start/permission signals Loopa can honestly consume.
-- Permission idle is an estimate (measured to the next agent signal), and idle windows die with the app if it's quit mid-wait (recorded at quit, not invented later).
-- Model names and token counts aren't collected yet, so the usage cards say Unknown/unavailable rather than guessing.
-- Website auth is dev-mode; account deletion isn't self-serve (stated in the privacy policy).
-- Loop counting restarts the file each pass — a barely-perceptible gap at the loop point.
-- Streaks and "today" are UTC.
+- Reverse/permission-alarm modes are Claude Code-only; model names and token counts aren't collected (usage cards say Unknown/unavailable).
+- Night-related badges/archetypes use UTC windows — approximately 2 AM in US timezones, exactly 2 AM in Greenwich.
+- Weekly victory noise comes from playback events, so pre-v0.4 noise only exists in lifetime totals.
+- Dev-mode auth; no account deletion self-serve yet (stated in the privacy policy).
+- DMGs are unsigned dev builds until signing credentials exist.
 
 ## Future ideas
 
-- **Spotify / Apple Music** as real music providers (the provider model and the settings UI are already shaped for them).
-- Google/Apple sign-in for the website.
-- Signed/notarized app bundle, hosted .dmg, in-app update check.
-- Model/token-aware usage stats and a real (still clearly approximate) cost estimate.
-- Per-tool playback-mode overrides; sound packs; project aliases; team leaderboards.
-- Plan flags exist conceptually (free local app forever; paid tiers would only ever gate cloud features) — no payments code exists and none is planned for v0.3.
+Spotify/Apple Music as real providers · Google/Apple sign-in · signed/notarized hosted DMG + update check · model/token-aware usage and honest cost estimates · per-tool mode overrides · sound packs · project aliases · team leaderboards · image export for profile cards.

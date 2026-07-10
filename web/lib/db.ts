@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+// personality.ts only type-imports from this file, so this is not a runtime cycle.
+import { BADGE_DEFS, BADGE_BY_KEY, computeRatings, type BadgeContext as PersonalityBadgeContext } from "./personality";
 
 export interface User {
   id: number;
@@ -16,6 +18,14 @@ export interface User {
   bio: string | null;
   visibility: string; // public | friends | private
   token: string;
+  password_hash: string | null; // null for pre-v0.4 dev accounts (token sign-in)
+  plan: string; // future plan flag; everyone is 'full' today and nothing checks it
+  show_ratings: number; // personality visibility flags (1 = shown to allowed viewers)
+  show_badges: number;
+  show_usage: number; // usage/cost cards public — off by default
+  show_breakdown: number; // tool/model breakdown public
+  on_leaderboards: number;
+  on_chaos_boards: number;
   created_at: string;
   last_active_at: string | null;
 }
@@ -34,6 +44,7 @@ export interface IncomingEvent {
 }
 
 export interface ProfileStats {
+  user_id: number;
   username: string;
   display_name: string | null;
   bio: string | null;
@@ -51,6 +62,8 @@ export interface ProfileStats {
   favorite_tool: string | null;
   top_model: string | null;
   source_counts: Record<string, number>;
+  night_completions: number; // completions in the "late night" UTC window
+  badge_count: number;
 }
 
 export const KNOWN_SOURCES = ["claude", "codex", "gemini", "grok", "manual", "unknown"];
@@ -108,9 +121,28 @@ export function db(): DatabaseSync {
       UNIQUE(requester_id, recipient_id)
     );
   `);
+  handle.exec(`
+    CREATE TABLE IF NOT EXISTS badges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      badge_key TEXT NOT NULL,
+      awarded_at TEXT NOT NULL,
+      metadata TEXT,
+      UNIQUE(user_id, badge_key)
+    );
+  `);
   // v0.3 migrations (no-ops on fresh databases).
   ensureColumn(handle, "users", "bio", "bio TEXT");
   ensureColumn(handle, "users", "visibility", "visibility TEXT NOT NULL DEFAULT 'public'");
+  // v0.4 migrations: auth + personality/privacy flags.
+  ensureColumn(handle, "users", "password_hash", "password_hash TEXT");
+  ensureColumn(handle, "users", "plan", "plan TEXT NOT NULL DEFAULT 'full'");
+  ensureColumn(handle, "users", "show_ratings", "show_ratings INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(handle, "users", "show_badges", "show_badges INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(handle, "users", "show_usage", "show_usage INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(handle, "users", "show_breakdown", "show_breakdown INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(handle, "users", "on_leaderboards", "on_leaderboards INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(handle, "users", "on_chaos_boards", "on_chaos_boards INTEGER NOT NULL DEFAULT 1");
   ensureColumn(handle, "events", "event_type", "event_type TEXT NOT NULL DEFAULT 'completion'");
   ensureColumn(handle, "events", "model_name", "model_name TEXT");
   ensureColumn(handle, "events", "idle_category", "idle_category TEXT");
@@ -132,15 +164,31 @@ function ensureColumn(handle: DatabaseSync, table: string, column: string, ddl: 
 
 // MARK: users
 
-export function getOrCreateUser(username: string, displayName?: string | null): User {
-  const existing = userByUsername(username);
-  if (existing) return existing;
+export function createUser(username: string, displayName: string | null, bio: string | null, passwordHash: string): User | null {
+  if (userByUsername(username)) return null;
   const token = crypto.randomBytes(24).toString("hex");
   const now = new Date().toISOString();
   db()
-    .prepare("INSERT INTO users (username, display_name, token, created_at) VALUES (?, ?, ?, ?)")
-    .run(username, displayName ?? null, token, now);
-  return userByUsername(username)!;
+    .prepare("INSERT INTO users (username, display_name, bio, token, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(username, displayName, bio, token, passwordHash, now);
+  return userByUsername(username);
+}
+
+export function setPasswordHash(userId: number, passwordHash: string) {
+  db().prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, userId);
+}
+
+export const FLAG_KEYS = [
+  "show_ratings", "show_badges", "show_usage", "show_breakdown", "on_leaderboards", "on_chaos_boards",
+] as const;
+export type FlagKey = (typeof FLAG_KEYS)[number];
+
+export function updateFlags(userId: number, flags: Partial<Record<FlagKey, boolean>>) {
+  for (const key of FLAG_KEYS) {
+    const value = flags[key];
+    if (value === undefined) continue;
+    db().prepare(`UPDATE users SET ${key} = ? WHERE id = ?`).run(value ? 1 : 0, userId);
+  }
 }
 
 export function userByUsername(username: string): User | null {
@@ -364,7 +412,15 @@ export function profileStats(user: User): ProfileStats {
   const favorite = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
   const prompts = Number(stats?.permission_prompts ?? 0);
   const permissionIdle = Number(stats?.permission_idle_seconds ?? 0);
+  // "Night" = 06:00–11:59 UTC, roughly 2 AM in US timezones. Approximate on
+  // purpose; the roast matters more than the astronomy.
+  const night = db()
+    .prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE user_id = ? AND event_type = 'completion' AND CAST(substr(occurred_at, 12, 2) AS INTEGER) BETWEEN 6 AND 11"
+    )
+    .get(user.id) as unknown as { n: number };
   return {
+    user_id: user.id,
     username: user.username,
     display_name: user.display_name,
     bio: user.bio,
@@ -382,7 +438,145 @@ export function profileStats(user: User): ProfileStats {
     favorite_tool: favorite,
     top_model: topModel(user.id),
     source_counts: counts,
+    night_completions: Number(night.n),
+    badge_count: badgeCount(user.id),
   };
+}
+
+// MARK: badge evaluation
+
+/// Checks every badge definition against current data and awards the missing
+/// ones. Idempotent (see awardBadge). Returns newly awarded badge keys.
+export function evaluateBadges(user: User): string[] {
+  const stats = profileStats(user);
+  const weekly = weeklyStats(user.id);
+  const totalEvents = Number(
+    (db().prepare("SELECT COUNT(*) AS n FROM events WHERE user_id = ?").get(user.id) as unknown as { n: number }).n
+  );
+  const maxDay = db()
+    .prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE user_id = ? AND event_type = 'completion' GROUP BY substr(occurred_at, 1, 10) ORDER BY n DESC LIMIT 1"
+    )
+    .get(user.id) as unknown as { n: number } | undefined;
+  const maxWeekSources = db()
+    .prepare(
+      `SELECT COUNT(DISTINCT source) AS n FROM events
+       WHERE user_id = ? AND event_type = 'completion'
+       GROUP BY strftime('%Y-%W', occurred_at) ORDER BY n DESC LIMIT 1`
+    )
+    .get(user.id) as unknown as { n: number } | undefined;
+  const reflexDay = db()
+    .prepare(
+      `SELECT COUNT(*) AS n, AVG(idle_seconds) AS avg FROM events
+       WHERE user_id = ? AND event_type = 'permission_wait_end' AND idle_seconds IS NOT NULL
+       GROUP BY substr(occurred_at, 1, 10) HAVING n >= 5 AND avg <= 15 LIMIT 1`
+    )
+    .get(user.id) as unknown as { n: number } | undefined;
+
+  const ctx: PersonalityBadgeContext = {
+    stats,
+    weekly,
+    totalEvents,
+    maxTicketsInOneDay: Number(maxDay?.n ?? 0),
+    maxSourcesInOneWeek: Number(maxWeekSources?.n ?? 0),
+    hasReflexDay: reflexDay != null,
+    friendCount: friendsOf(user.id).length,
+  };
+  const newlyAwarded: string[] = [];
+  for (const def of BADGE_DEFS) {
+    if (def.check(ctx) && awardBadge(user.id, def.key)) {
+      newlyAwarded.push(def.key);
+    }
+  }
+  return newlyAwarded;
+}
+
+// MARK: badges
+
+export interface Badge {
+  badge_key: string;
+  awarded_at: string;
+}
+
+export function badgesOf(userId: number): Badge[] {
+  return db()
+    .prepare("SELECT badge_key, awarded_at FROM badges WHERE user_id = ? ORDER BY awarded_at DESC")
+    .all(userId) as unknown as Badge[];
+}
+
+/// Idempotent: UNIQUE(user_id, badge_key) makes re-awarding a no-op.
+/// Returns true only when the badge was newly awarded.
+export function awardBadge(userId: number, badgeKey: string): boolean {
+  const result = db()
+    .prepare("INSERT OR IGNORE INTO badges (user_id, badge_key, awarded_at) VALUES (?, ?, ?)")
+    .run(userId, badgeKey, new Date().toISOString());
+  return Number(result.changes) > 0;
+}
+
+export function badgeCount(userId: number): number {
+  const row = db().prepare("SELECT COUNT(*) AS n FROM badges WHERE user_id = ?").get(userId) as unknown as { n: number };
+  return Number(row.n);
+}
+
+// MARK: weekly stats (last 7 days, derived from events)
+
+export interface WeeklyStats {
+  completions: number;
+  noise_seconds: number; // from playback_stop duration_seconds — only as good as synced events
+  permission_idle: number;
+  post_ticket_idle: number;
+  prompts: number;
+  top_tool: string | null;
+  sources: Record<string, number>;
+  most_chaotic_day: { day: string; completions: number; idle: number } | null;
+}
+
+export function weeklyStats(userId: number): WeeklyStats {
+  const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const rows = db()
+    .prepare(
+      `SELECT substr(occurred_at, 1, 10) AS day, source, event_type, idle_category, idle_seconds, duration_seconds
+       FROM events WHERE user_id = ? AND occurred_at >= ?`
+    )
+    .all(userId, since) as unknown as {
+      day: string; source: string; event_type: string;
+      idle_category: string | null; idle_seconds: number | null; duration_seconds: number | null;
+    }[];
+
+  const result: WeeklyStats = {
+    completions: 0, noise_seconds: 0, permission_idle: 0, post_ticket_idle: 0,
+    prompts: 0, top_tool: null, sources: {}, most_chaotic_day: null,
+  };
+  const byDay = new Map<string, { completions: number; idle: number }>();
+  for (const r of rows) {
+    const d = byDay.get(r.day) ?? { completions: 0, idle: 0 };
+    if (r.event_type === "completion") {
+      result.completions += 1;
+      result.sources[r.source] = (result.sources[r.source] ?? 0) + 1;
+      d.completions += 1;
+    }
+    if (r.event_type === "permission_wait_start") result.prompts += 1;
+    if (r.event_type === "playback_stop") result.noise_seconds += Number(r.duration_seconds ?? 0);
+    if (r.idle_category === "permission_idle") {
+      result.permission_idle += Number(r.idle_seconds ?? 0);
+      d.idle += Number(r.idle_seconds ?? 0);
+    }
+    if (r.idle_category === "post_ticket_idle") {
+      result.post_ticket_idle += Number(r.idle_seconds ?? 0);
+      d.idle += Number(r.idle_seconds ?? 0);
+    }
+    byDay.set(r.day, d);
+  }
+  result.top_tool = Object.entries(result.sources).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  let chaotic: WeeklyStats["most_chaotic_day"] = null;
+  for (const [day, d] of byDay) {
+    const score = d.completions + d.idle / 60;
+    if (!chaotic || score > chaotic.completions + chaotic.idle / 60) {
+      chaotic = { day, completions: d.completions, idle: d.idle };
+    }
+  }
+  result.most_chaotic_day = chaotic;
+  return result;
 }
 
 // MARK: today / dashboard
@@ -414,9 +608,12 @@ export function todayStats(userId: number): { tickets: number; permission_idle: 
 
 export type BoardKey =
   | "tickets" | "streak" | "permission"
-  | "loops" | "noise" | "idle"
+  | "loops" | "noise" | "idle" | "weeklychaos"
+  | "level" | "chaos" | "badges"
   | "claude" | "codex" | "gemini" | "grok"
   | "friends";
+
+const CHAOS_BOARDS: Set<BoardKey> = new Set(["loops", "noise", "idle", "weeklychaos", "chaos"]);
 
 export const BOARD_GROUPS: { group: string; boards: { key: BoardKey; label: string; note?: string }[] }[] = [
   {
@@ -433,6 +630,15 @@ export const BOARD_GROUPS: { group: string; boards: { key: BoardKey; label: stri
       { key: "loops", label: "Most loops endured" },
       { key: "noise", label: "Most victory noise", note: "Dedication, not productivity." },
       { key: "idle", label: "Most post-ticket idle", note: "The wall of shame. Worn proudly." },
+      { key: "weeklychaos", label: "Weekly chaos", note: "This week's combined noise and idle. Resets constantly, like its participants." },
+    ],
+  },
+  {
+    group: "Identity",
+    boards: [
+      { key: "level", label: "Wrangler level", note: "Fake-serious. Not for performance reviews." },
+      { key: "chaos", label: "Chaos Index" },
+      { key: "badges", label: "Badge count" },
     ],
   },
   {
@@ -446,6 +652,12 @@ export const BOARD_GROUPS: { group: string; boards: { key: BoardKey; label: stri
   },
 ];
 
+/// Weekly chaos score: this week's noise plus both idle buckets, in seconds.
+export function weeklyChaosScore(userId: number): number {
+  const w = weeklyStats(userId);
+  return w.noise_seconds + w.permission_idle + w.post_ticket_idle;
+}
+
 export function leaderboard(board: BoardKey, viewer: User | null): ProfileStats[] {
   let users = db().prepare("SELECT * FROM users").all() as unknown as User[];
   if (board === "friends") {
@@ -453,9 +665,16 @@ export function leaderboard(board: BoardKey, viewer: User | null): ProfileStats[
     const ids = new Set([viewer.id, ...friendsOf(viewer.id).map((f) => f.id)]);
     users = users.filter((u) => ids.has(u.id));
   } else {
-    // Public boards show public profiles (and the viewer, who always sees themself).
+    // Public boards show public profiles (and the viewer, who always sees
+    // themself) — but only users who opted into leaderboards at all.
     users = users.filter((u) => u.visibility === "public" || (viewer && u.id === viewer.id));
+    users = users.filter((u) => u.on_leaderboards === 1);
   }
+  // Per-category opt-outs.
+  if (CHAOS_BOARDS.has(board)) users = users.filter((u) => u.on_chaos_boards === 1);
+  if (board === "level" || board === "chaos") users = users.filter((u) => u.show_ratings === 1);
+  if (board === "badges") users = users.filter((u) => u.show_badges === 1);
+
   let rows = users.map(profileStats);
 
   const byTickets = (a: ProfileStats, b: ProfileStats) =>
@@ -481,6 +700,20 @@ export function leaderboard(board: BoardKey, viewer: User | null): ProfileStats[
       break;
     case "idle":
       rows.sort((a, b) => b.post_ticket_idle_seconds - a.post_ticket_idle_seconds || byTickets(a, b));
+      break;
+    case "weeklychaos":
+      rows = rows.filter((r) => weeklyChaosScore(r.user_id) > 0);
+      rows.sort((a, b) => weeklyChaosScore(b.user_id) - weeklyChaosScore(a.user_id) || byTickets(a, b));
+      break;
+    case "level":
+      rows.sort((a, b) => computeRatings(b).level - computeRatings(a).level || byTickets(a, b));
+      break;
+    case "chaos":
+      rows.sort((a, b) => computeRatings(b).chaosIndex - computeRatings(a).chaosIndex || byTickets(a, b));
+      break;
+    case "badges":
+      rows = rows.filter((r) => r.badge_count > 0);
+      rows.sort((a, b) => b.badge_count - a.badge_count || byTickets(a, b));
       break;
     case "claude":
     case "codex":
@@ -558,6 +791,22 @@ export function activityFor(users: User[], dayLimit = 10, itemLimit = 40): Activ
         day: new Date().toISOString().slice(0, 10),
         text: `is on a ${streak}-day streak`,
       });
+    }
+    // Badge unlocks (respecting the user's badge visibility flag).
+    if (user.show_badges === 1) {
+      const recentBadges = db()
+        .prepare("SELECT badge_key, awarded_at FROM badges WHERE user_id = ? AND awarded_at >= ?")
+        .all(user.id, since) as unknown as { badge_key: string; awarded_at: string }[];
+      for (const b of recentBadges) {
+        const def = BADGE_BY_KEY[b.badge_key];
+        if (!def) continue;
+        items.push({
+          username: user.username,
+          display_name: user.display_name,
+          day: b.awarded_at.slice(0, 10),
+          text: `unlocked the badge “${def.name}”`,
+        });
+      }
     }
   }
   items.sort((a, b) => b.day.localeCompare(a.day) || a.username.localeCompare(b.username));

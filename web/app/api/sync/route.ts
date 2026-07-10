@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  evaluateBadges,
   KNOWN_EVENT_TYPES,
   KNOWN_IDLE_CATEGORIES,
   KNOWN_SOURCES,
@@ -84,5 +85,8 @@ export async function POST(req: Request) {
     permission_prompts: Number(stats.permission_prompts),
   });
 
-  return NextResponse.json({ accepted, duplicates });
+  // Fresh data may unlock badges; awarding is idempotent.
+  const newBadges = evaluateBadges(user);
+
+  return NextResponse.json({ accepted, duplicates, new_badges: newBadges });
 }

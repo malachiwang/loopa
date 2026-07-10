@@ -15,6 +15,9 @@ final class AppState: NSObject, ObservableObject {
 
     private let audio = AudioController()
     private var playbackStartedAt: Date?
+    // Unlike playbackStartedAt (reset by the 30s checkpoint), this marks the
+    // whole play segment so playback_stop events carry a true duration.
+    private var playbackSegmentStartedAt: Date?
     private var ticker: Timer?
     private var ticksSinceSave = 0
 
@@ -255,6 +258,7 @@ final class AppState: NSObject, ObservableObject {
 
         recordEvent(CompletionEvent(source: source, eventName: event, eventType: .completion))
         Persistence.logEvent("completion", detail: "event=\(event) source=\(source) tickets=\(tickets)")
+        checkSessionGoal()
 
         switch data.config.playbackMode {
         case .completion:
@@ -387,6 +391,7 @@ final class AppState: NSObject, ObservableObject {
         isPlaying = true
         lastError = nil
         playbackStartedAt = Date()
+        playbackSegmentStartedAt = Date()
         if audio.loadedURL != url || currentArtwork == nil {
             loadArtwork(for: url)
         }
@@ -409,6 +414,8 @@ final class AppState: NSObject, ObservableObject {
         guard isPlaying else { return }
         data.session.savedResumePosition = audio.currentTime
         audio.pause()
+        let segmentSeconds = playbackSegmentStartedAt.map { Date().timeIntervalSince($0) }
+        playbackSegmentStartedAt = nil
         foldElapsedPlayTime()
         isPlaying = false
         alarmActive = false
@@ -416,7 +423,10 @@ final class AppState: NSObject, ObservableObject {
         stopTicker()
 
         // A user hitting stop is the "I noticed the agent finished" signal.
-        var evt = CompletionEvent(source: "manual", eventName: reason, eventType: .playbackStop)
+        // durationSeconds carries this playback segment's length so the
+        // website can compute per-week victory noise from events.
+        var evt = CompletionEvent(source: "manual", eventName: reason, eventType: .playbackStop,
+                                  durationSeconds: segmentSeconds)
         if userInitiated, let idle = closePostTicketIdle(reason: "user stopped music") {
             evt.idleCategory = .postTicketIdle
             evt.idleSeconds = idle
@@ -495,6 +505,23 @@ final class AppState: NSObject, ObservableObject {
     func setNewTrackPerTicket(_ enabled: Bool) {
         data.config.newTrackPerTicket = enabled
         save()
+    }
+
+    /// Optional session ritual: "Goal: 5 tickets". Cleared by Reset session.
+    func setSessionGoal(_ tickets: Int?) {
+        data.session.goalTickets = tickets.flatMap { $0 > 0 ? $0 : nil }
+        data.session.goalReachedNotified = false
+        Persistence.logEvent("goal", detail: tickets.map { "\($0) tickets" } ?? "off")
+        save()
+    }
+
+    private func checkSessionGoal() {
+        guard let goal = data.session.goalTickets,
+              data.session.ticketsCompleted >= goal,
+              !data.session.goalReachedNotified else { return }
+        data.session.goalReachedNotified = true
+        notify("Session goal reached: \(goal) tickets. Loopa suggests pretending to stop.")
+        Persistence.logEvent("goal-reached", detail: "\(goal) tickets")
     }
 
     func selectSoundSource(_ kind: SoundSourceKind) {
@@ -718,6 +745,13 @@ final class AppState: NSObject, ObservableObject {
             }
             setPlaybackMode(mode)
             return ["ok": true, "message": "Playback mode: \(mode.label). \(mode.supportNote)"]
+        case "goal":
+            if let value = request["value"] as? Double, value > 0 {
+                setSessionGoal(Int(value))
+                return ["ok": true, "message": "Session goal: \(Int(value)) tickets (\(data.session.ticketsCompleted) so far)."]
+            }
+            setSessionGoal(nil)
+            return ["ok": true, "message": "Session goal cleared."]
         case "signout":
             signOut()
             return ["ok": true, "message": "Signed out. Loopa keeps working locally."]
@@ -748,6 +782,9 @@ final class AppState: NSObject, ObservableObject {
             "bySource": data.session.completionsBySource,
             "unsynced": unsyncedEventCount,
         ]
+        if let goal = data.session.goalTickets {
+            payload["goalTickets"] = goal
+        }
         if let account = data.config.account {
             payload["account"] = ["username": account.username, "server": account.serverURL]
         }

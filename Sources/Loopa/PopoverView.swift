@@ -215,6 +215,22 @@ struct PopoverView: View {
         return appState.data.session.savedResumePosition > 1 ? "Resume music" : "Start music"
     }
 
+    private var goalMenu: some View {
+        Menu {
+            Button("No goal") { appState.setSessionGoal(nil) }
+            ForEach([3, 5, 10, 25], id: \.self) { n in
+                Button("\(n) tickets") { appState.setSessionGoal(n) }
+            }
+        } label: {
+            Text(appState.data.session.goalTickets.map { "Goal: \($0)" } ?? "Set goal")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Session ticket goal — a ritual, not a manager")
+    }
+
     private func chooseLocalFile() {
         let panel = NSOpenPanel()
         panel.title = "Choose your victory song"
@@ -243,6 +259,13 @@ struct PopoverView: View {
 
     private var statsSection: some View {
         VStack(spacing: 6) {
+            if let goal = appState.data.session.goalTickets {
+                statRow(
+                    icon: "target",
+                    label: "Session goal",
+                    value: "\(min(appState.data.session.ticketsCompleted, goal))/\(goal)\(appState.data.session.ticketsCompleted >= goal ? " ✓" : "")"
+                )
+            }
             statRow(icon: "checkmark.seal", label: "Tickets completed", value: "\(appState.data.session.ticketsCompleted)")
             statRow(icon: "arrow.triangle.2.circlepath", label: "Loops finished", value: "\(appState.data.session.loopsCompleted)")
             statRow(icon: "speaker.wave.3", label: "Victory noise", value: Format.duration(appState.displayedPlaySeconds))
@@ -335,6 +358,7 @@ struct PopoverView: View {
                 Text("Session started \(Format.timeOfDay(appState.data.session.sessionStartedAt))")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                goalMenu
                 Spacer()
                 Button("Quit Loopa") {
                     NSApp.terminate(nil)

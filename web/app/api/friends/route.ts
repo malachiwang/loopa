@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { removeFriend, respondFriendRequest, sendFriendRequest } from "../../../lib/db";
+import { evaluateBadges, removeFriend, respondFriendRequest, sendFriendRequest, userByUsername } from "../../../lib/db";
 import { currentUser } from "../../../lib/auth";
 
 export async function POST(req: Request) {
@@ -21,6 +21,10 @@ export async function POST(req: Request) {
     case "respond": {
       if (typeof body.id !== "number") return NextResponse.json({ error: "Missing id" }, { status: 400 });
       const message = respondFriendRequest(body.id, user.id, body.accept === true);
+      if (body.accept === true) {
+        // Social Looper can unlock for both sides.
+        evaluateBadges(user);
+      }
       return NextResponse.json({ message });
     }
     case "remove": {
