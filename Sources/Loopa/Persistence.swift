@@ -1,6 +1,7 @@
 import Foundation
 
-/// All state lives under ~/Library/Application Support/Loopa/ — nothing leaves the machine.
+/// All state lives under ~/Library/Application Support/Loopa/ — nothing leaves
+/// the machine unless the user signs in and syncs.
 enum Persistence {
     static let directory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -9,7 +10,8 @@ enum Persistence {
 
     static var stateURL: URL { directory.appendingPathComponent("state.json") }
     static var socketURL: URL { directory.appendingPathComponent("loopa.sock") }
-    static var eventsURL: URL { directory.appendingPathComponent("events.log") }
+    static var eventsLogURL: URL { directory.appendingPathComponent("events.log") }
+    static var eventsStoreURL: URL { directory.appendingPathComponent("events.json") }
     static var pendingURL: URL { directory.appendingPathComponent("pending.json") }
 
     static func ensureDirectory() {
@@ -43,7 +45,32 @@ enum Persistence {
         try? raw.write(to: stateURL, options: .atomic)
     }
 
-    // MARK: - Events log (capped)
+    // MARK: - Completion event store (structured, capped, sync queue)
+
+    static let maxStoredEvents = 500
+
+    static func loadEvents() -> [CompletionEvent] {
+        guard let raw = try? Data(contentsOf: eventsStoreURL),
+              let events = try? decoder.decode([CompletionEvent].self, from: raw) else {
+            return []
+        }
+        return events
+    }
+
+    static func saveEvents(_ events: [CompletionEvent]) {
+        ensureDirectory()
+        let capped = Array(events.suffix(maxStoredEvents))
+        guard let raw = try? encoder.encode(capped) else { return }
+        try? raw.write(to: eventsStoreURL, options: .atomic)
+    }
+
+    static func appendEvent(_ event: CompletionEvent) {
+        var events = loadEvents()
+        events.append(event)
+        saveEvents(events)
+    }
+
+    // MARK: - Human-readable log (capped)
 
     static func logEvent(_ event: String, detail: String? = nil) {
         ensureDirectory()
@@ -52,42 +79,54 @@ enum Persistence {
         if let detail, !detail.isEmpty { line += " — \(detail)" }
         line += "\n"
         guard let bytes = line.data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: eventsURL) {
+        if let handle = try? FileHandle(forWritingTo: eventsLogURL) {
             handle.seekToEndOfFile()
             handle.write(bytes)
             try? handle.close()
         } else {
-            try? bytes.write(to: eventsURL)
+            try? bytes.write(to: eventsLogURL)
         }
-        trimEventsIfNeeded()
+        trimLogIfNeeded()
     }
 
-    private static func trimEventsIfNeeded(maxLines: Int = 200) {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: eventsURL.path),
+    private static func trimLogIfNeeded(maxLines: Int = 200) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: eventsLogURL.path),
               let size = attrs[.size] as? Int, size > 64_000,
-              let contents = try? String(contentsOf: eventsURL, encoding: .utf8) else { return }
+              let contents = try? String(contentsOf: eventsLogURL, encoding: .utf8) else { return }
         let kept = contents
             .split(separator: "\n", omittingEmptySubsequences: true)
             .suffix(maxLines)
             .joined(separator: "\n") + "\n"
-        try? kept.data(using: .utf8)?.write(to: eventsURL, options: .atomic)
+        try? kept.data(using: .utf8)?.write(to: eventsLogURL, options: .atomic)
     }
 
     // MARK: - Pending triggers (recorded when the app isn't running)
 
-    static func pendingTriggerCount() -> Int {
-        guard let raw = try? Data(contentsOf: pendingURL),
-              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return 0 }
-        return obj["pendingTriggers"] as? Int ?? 0
+    struct PendingTrigger: Codable {
+        var event: String
+        var source: String
+        var at: Date
     }
 
-    static func recordPendingTrigger() {
+    static func loadPendingTriggers() -> [PendingTrigger] {
+        guard let raw = try? Data(contentsOf: pendingURL) else { return [] }
+        if let list = try? decoder.decode([PendingTrigger].self, from: raw) {
+            return list
+        }
+        // v0.1 format: {"pendingTriggers": n}. Those came from the v0.1 Claude
+        // Stop hook, so count them as claude/Stop.
+        if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+           let count = obj["pendingTriggers"] as? Int, count > 0 {
+            return (0..<count).map { _ in PendingTrigger(event: "Stop", source: "claude", at: Date()) }
+        }
+        return []
+    }
+
+    static func recordPendingTrigger(event: String, source: String) {
         ensureDirectory()
-        let obj: [String: Any] = [
-            "pendingTriggers": pendingTriggerCount() + 1,
-            "lastTriggerAt": ISO8601DateFormatter().string(from: Date()),
-        ]
-        guard let raw = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) else { return }
+        var pending = loadPendingTriggers()
+        pending.append(PendingTrigger(event: event, source: source, at: Date()))
+        guard let raw = try? encoder.encode(pending.suffix(200).map { $0 }) else { return }
         try? raw.write(to: pendingURL, options: .atomic)
     }
 

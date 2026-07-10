@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.image = Self.icon(playing: appState.isPlaying)
             button.action = #selector(togglePopover)
             button.target = self
-            button.toolTip = "Loopa — the reverse Strava for engineers"
+            button.toolTip = "Loopa — reverse Strava for engineers"
         }
 
         popover.behavior = .transient

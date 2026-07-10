@@ -56,7 +56,9 @@ final class SocketServer {
     private let queue = DispatchQueue(label: "loopa.ipc.server")
     private var handler: (([String: Any]) -> [String: Any])?
 
-    /// `handler` is invoked on the main queue.
+    /// `handler` is invoked on the socket queue; it is responsible for hopping
+    /// to the main queue for state access (blocking work like sync must stay
+    /// off main, so the hop can't happen here).
     func start(path: String, handler: @escaping ([String: Any]) -> [String: Any]) {
         self.handler = handler
         unlink(path)
@@ -98,10 +100,7 @@ final class SocketServer {
             IPCIO.writeLine(["ok": false, "message": "Bad request"], to: client)
             return
         }
-        var response: [String: Any] = ["ok": false, "message": "No handler"]
-        if let handler {
-            DispatchQueue.main.sync { response = handler(request) }
-        }
+        let response = handler?(request) ?? ["ok": false, "message": "No handler"]
         IPCIO.writeLine(response, to: client)
     }
 
@@ -116,7 +115,7 @@ final class SocketServer {
 
 /// Client side — used by the CLI (and for single-instance detection).
 enum LoopaIPC {
-    static func send(_ request: [String: Any], timeoutSeconds: Int = 5) -> [String: Any]? {
+    static func send(_ request: [String: Any], timeoutSeconds: Int = 15) -> [String: Any]? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
