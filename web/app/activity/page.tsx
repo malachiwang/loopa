@@ -4,13 +4,21 @@ import { currentUser } from "../../lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export default async function ActivityPage() {
+const PAGE_SIZE = 30;
+
+export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+  const { page: rawPage } = await searchParams;
+  const page = Math.max(1, Number(rawPage) || 1);
   const viewer = await currentUser();
   // Signed in: you + friends + public users. Signed out: public users only.
   const users = viewer
     ? dedupe([viewer, ...friendsOf(viewer.id), ...publicUsers()])
     : publicUsers();
-  const feed = activityFor(users, 10, 50);
+  // Fetch one extra item to know whether a next page exists; the underlying
+  // event window is already bounded (10 days per user).
+  const items = activityFor(users, 10, page * PAGE_SIZE + 1);
+  const feed = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const hasNext = items.length > page * PAGE_SIZE;
 
   return (
     <>
@@ -33,6 +41,13 @@ export default async function ActivityPage() {
             </li>
           ))}
         </ul>
+      )}
+      {(page > 1 || hasNext) && (
+        <div className="pager">
+          {page > 1 && <Link href={`/activity?page=${page - 1}`}>← Newer</Link>}
+          <span>Page {page}</span>
+          {hasNext && <Link href={`/activity?page=${page + 1}`}>Older →</Link>}
+        </div>
       )}
     </>
   );

@@ -3,31 +3,65 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-type Mode = "signin" | "create";
+type View = "signin" | "create" | "token";
 
 export default function LoginPage() {
+  const [view, setView] = useState<View>("signin");
+
+  return (
+    <div style={{ maxWidth: 380, margin: "2.5rem auto 0" }}>
+      <h1 style={{ textAlign: "center" }}>Loopa</h1>
+      <p className="tagline" style={{ textAlign: "center" }}>
+        reverse Strava for engineers
+      </p>
+
+      <div className="panel">
+        <p className="muted small" style={{ marginTop: 0, textAlign: "center" }}>
+          {view === "create" ? "Create your account" : "Log in to continue"}
+        </p>
+
+        {view === "signin" && <SignInForm />}
+        {view === "create" && <CreateForm />}
+        {view === "token" && <TokenForm />}
+
+        <p className="small" style={{ textAlign: "center", marginBottom: 0 }}>
+          {view !== "create" && (
+            <a href="#create" onClick={(e) => { e.preventDefault(); setView("create"); }}>
+              Create account
+            </a>
+          )}
+          {view === "create" && (
+            <a href="#signin" onClick={(e) => { e.preventDefault(); setView("signin"); }}>
+              Log in instead
+            </a>
+          )}
+          {" · "}
+          {view !== "token" ? (
+            <a href="#token" onClick={(e) => { e.preventDefault(); setView("token"); }} className="faint">
+              Use access token
+            </a>
+          ) : (
+            <a href="#signin" onClick={(e) => { e.preventDefault(); setView("signin"); }} className="faint">
+              Use password
+            </a>
+          )}
+        </p>
+        <p className="faint small" style={{ textAlign: "center", margin: "1rem 0 0" }}>
+          Google, Apple, and GitHub sign-in are coming later.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function useAuthSubmit() {
   const router = useRouter();
-  const [mode, setMode] = useState<Mode>("signin");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [bio, setBio] = useState("");
-  const [token, setToken] = useState("");
-  const [useToken, setUseToken] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit(endpoint: string, payload: object) {
     setBusy(true);
     setError(null);
-    const endpoint = mode === "create" ? "/api/auth/register" : "/api/auth/login";
-    const payload =
-      mode === "create"
-        ? { username, password, display_name: displayName, bio }
-        : useToken
-          ? { token }
-          : { username, password };
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -43,107 +77,188 @@ export default function LoginPage() {
       router.push("/dashboard");
       router.refresh();
     } catch {
-      setError("Network error — is the server running?");
+      setError("Network error");
       setBusy(false);
     }
   }
+  return { submit, error, busy };
+}
 
-  const tab = (m: Mode, label: string) => (
-    <button
-      type="button"
-      className={mode === m ? "" : "secondary"}
-      onClick={() => {
-        setMode(m);
-        setError(null);
-      }}
-    >
-      {label}
-    </button>
+function PasswordInput({
+  id,
+  name,
+  autoComplete,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id: string;
+  name: string;
+  autoComplete: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <div style={{ position: "relative" }}>
+      <input
+        id={id}
+        name={name}
+        type={show ? "text" : "password"}
+        autoComplete={autoComplete}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        style={{ width: "100%", maxWidth: "100%", paddingRight: "2.4rem" }}
+      />
+      <button
+        type="button"
+        onClick={() => setShow(!show)}
+        aria-label={show ? "Hide password" : "Show password"}
+        style={{
+          position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)",
+          background: "none", border: "none", color: "var(--muted)", cursor: "pointer",
+          padding: "0.2rem", fontSize: "0.8rem",
+        }}
+      >
+        {show ? "hide" : "show"}
+      </button>
+    </div>
   );
+}
+
+function SignInForm() {
+  const { submit, error, busy } = useAuthSubmit();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
 
   return (
-    <>
-      <h1>Loopa</h1>
-      <p className="tagline">reverse Strava for engineers</p>
+    <form
+      method="post"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit("/api/auth/login", { username, password });
+      }}
+    >
+      <label htmlFor="username">Username or email</label>
+      <input
+        id="username"
+        name="username"
+        type="text"
+        autoComplete="username"
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+        style={{ width: "100%", maxWidth: "100%" }}
+        autoFocus
+      />
+      <label htmlFor="current-password">Password</label>
+      <PasswordInput id="current-password" name="password" autoComplete="current-password" value={password} onChange={setPassword} />
+      <button type="submit" disabled={busy || username.trim().length < 2 || password.length < 4} style={{ width: "100%", marginTop: "0.9rem" }}>
+        {busy ? "One moment…" : "Continue"}
+      </button>
+      {error && <p className="error">{error}</p>}
+    </form>
+  );
+}
 
-      <div className="panel" style={{ maxWidth: 440 }}>
-        <div className="row" style={{ marginBottom: "0.4rem" }}>
-          {tab("signin", "Sign in")}
-          {tab("create", "Create account")}
-        </div>
+function CreateForm() {
+  const { submit, error, busy } = useAuthSubmit();
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const mismatch = confirm.length > 0 && confirm !== password;
 
-        <form onSubmit={submit}>
-          {mode === "signin" && !useToken && (
-            <>
-              <label htmlFor="username">Username</label>
-              <input id="username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
-              <label htmlFor="password">Password</label>
-              <input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                style={{ maxWidth: 380, width: "100%" }}
-              />
-            </>
-          )}
+  return (
+    <form
+      method="post"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (password !== confirm) return;
+        submit("/api/auth/register", { username, email, display_name: displayName, password });
+      }}
+    >
+      <label htmlFor="new-username">Username</label>
+      <input
+        id="new-username"
+        name="username"
+        type="text"
+        autoComplete="username"
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+        style={{ width: "100%", maxWidth: "100%" }}
+        autoFocus
+      />
+      <label htmlFor="new-email">Email (optional)</label>
+      <input
+        id="new-email"
+        name="email"
+        type="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        style={{ width: "100%", maxWidth: "100%" }}
+      />
+      <label htmlFor="display-name">Display name (optional)</label>
+      <input
+        id="display-name"
+        name="name"
+        type="text"
+        autoComplete="name"
+        maxLength={48}
+        value={displayName}
+        onChange={(e) => setDisplayName(e.target.value)}
+        style={{ width: "100%", maxWidth: "100%" }}
+      />
+      <label htmlFor="new-password">Password</label>
+      <PasswordInput id="new-password" name="new-password" autoComplete="new-password" value={password} onChange={setPassword} />
+      <label htmlFor="confirm-password">Confirm password</label>
+      <PasswordInput id="confirm-password" name="confirm-password" autoComplete="new-password" value={confirm} onChange={setConfirm} />
+      {mismatch && <p className="error" style={{ margin: "0.3rem 0 0" }}>Passwords don&apos;t match</p>}
+      <button
+        type="submit"
+        disabled={busy || username.trim().length < 2 || password.length < 4 || password !== confirm}
+        style={{ width: "100%", marginTop: "0.9rem" }}
+      >
+        {busy ? "One moment…" : "Create account"}
+      </button>
+      {error && <p className="error">{error}</p>}
+    </form>
+  );
+}
 
-          {mode === "signin" && useToken && (
-            <>
-              <label htmlFor="token">Access token</label>
-              <input id="token" type="text" value={token} onChange={(e) => setToken(e.target.value)} autoFocus />
-              <p className="faint small">The same token the Mac app uses. Find it in Settings once signed in.</p>
-            </>
-          )}
+function TokenForm() {
+  const { submit, error, busy } = useAuthSubmit();
+  const [token, setToken] = useState("");
 
-          {mode === "create" && (
-            <>
-              <label htmlFor="new-username">Username</label>
-              <input id="new-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
-              <label htmlFor="new-display">Display name (optional)</label>
-              <input id="new-display" type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={48} />
-              <label htmlFor="new-bio">Bio (optional)</label>
-              <input id="new-bio" type="text" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={280} />
-              <label htmlFor="new-password">Password</label>
-              <input
-                id="new-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                style={{ maxWidth: 380, width: "100%" }}
-              />
-            </>
-          )}
-
-          <p className="row" style={{ marginBottom: 0, marginTop: "0.9rem" }}>
-            <button
-              type="submit"
-              disabled={busy || (mode === "signin" && useToken ? token.trim().length < 8 : username.trim().length < 2 || password.length < 4)}
-            >
-              {busy ? "One moment…" : mode === "create" ? "Create account" : "Sign in"}
-            </button>
-            {mode === "signin" && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  setUseToken(!useToken);
-                  setError(null);
-                }}
-              >
-                {useToken ? "Use password instead" : "Use access token instead"}
-              </button>
-            )}
-          </p>
-          {error && <p className="error">{error}</p>}
-        </form>
-      </div>
-
-      <p className="faint small" style={{ maxWidth: 460 }}>
-        Local dev accounts: stored in this server&apos;s database, no email required. Google/Apple sign-in is planned
-        for a hosted deployment. Music providers (Apple Music, Spotify — later) connect in the app and are never a
-        way to sign in.
+  return (
+    <form
+      method="post"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit("/api/auth/login", { token });
+      }}
+    >
+      <label htmlFor="token">Access token</label>
+      <input
+        id="token"
+        name="token"
+        type="text"
+        autoComplete="off"
+        value={token}
+        onChange={(e) => setToken(e.target.value)}
+        style={{ width: "100%", maxWidth: "100%" }}
+        autoFocus
+      />
+      <p className="faint small" style={{ margin: "0.3rem 0 0" }}>
+        The token the Mac app uses (Settings → Connect the Mac app).
       </p>
-    </>
+      <button type="submit" disabled={busy || token.trim().length < 8} style={{ width: "100%", marginTop: "0.9rem" }}>
+        {busy ? "One moment…" : "Continue"}
+      </button>
+      {error && <p className="error">{error}</p>}
+    </form>
   );
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { BOARD_GROUPS, formatNoise, leaderboard, weeklyChaosScore, type BoardKey, type ProfileStats } from "../../lib/db";
 import { computeRatings } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
+import { Avatar } from "../../components/avatar";
 
 export const dynamic = "force-dynamic";
 
@@ -55,11 +56,13 @@ const METRIC_LABEL: Record<string, string> = {
   grok: "Grok tickets",
 };
 
-export default async function LeaderboardPage({ searchParams }: { searchParams: Promise<{ board?: string }> }) {
+export default async function LeaderboardPage({ searchParams }: { searchParams: Promise<{ board?: string; page?: string }> }) {
   const params = await searchParams;
   const board = (ALL_KEYS.has(params.board ?? "") ? params.board : "tickets") as BoardKey;
+  const page = Math.max(1, Number(params.page) || 1);
   const viewer = await currentUser();
-  const rows = leaderboard(board, viewer);
+  const { rows, page: currentPage, totalPages, totalRows } = leaderboard(board, viewer, page);
+  const rankOffset = (currentPage - 1) * 25;
   const activeNote = BOARD_GROUPS.flatMap((g) => g.boards).find((b) => b.key === board)?.note;
 
   return (
@@ -100,7 +103,7 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
           <p className="muted small" style={{ margin: 0 }}>
             {board === "friends"
               ? "No friends with stats yet. Send some requests on the Friends page."
-              : "Nobody on this board yet. Be the first; nobody will be impressed, but it will be recorded."}
+              : "No one has looped yet. Trigger Loopa from the Mac app to show up here."}
           </p>
         </div>
       ) : (
@@ -119,9 +122,12 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
           <tbody>
             {rows.map((row, i) => (
               <tr key={row.username}>
-                <td className="rank">{i + 1}</td>
+                <td className="rank">{rankOffset + i + 1}</td>
                 <td>
-                  <Link href={`/profile/${row.username}`}>@{row.username}</Link>
+                  <span className="user-cell">
+                    <Avatar user={row} size={24} />
+                    <Link href={`/profile/${row.username}`}>@{row.username}</Link>
+                  </span>
                 </td>
                 <td className="num">{metric(board, row)}</td>
                 <td className="num">{row.current_streak_days}d</td>
@@ -132,6 +138,15 @@ export default async function LeaderboardPage({ searchParams }: { searchParams: 
             ))}
           </tbody>
         </table>
+      )}
+      {totalPages > 1 && (
+        <div className="pager">
+          {currentPage > 1 && <Link href={`/leaderboard?board=${board}&page=${currentPage - 1}`}>← Prev</Link>}
+          <span>
+            Page {currentPage} of {totalPages} · {totalRows} ranked
+          </span>
+          {currentPage < totalPages && <Link href={`/leaderboard?board=${board}&page=${currentPage + 1}`}>Next →</Link>}
+        </div>
       )}
     </>
   );

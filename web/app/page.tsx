@@ -2,11 +2,12 @@ import Link from "next/link";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { currentUser } from "../lib/auth";
+import { WidgetDemo } from "../components/widget-demo";
 
 export const dynamic = "force-dynamic";
 
-/// Looks for a packaged DMG under web/public/downloads (put there by
-/// `./scripts/package-dmg.sh --publish`). No artifact, no live button.
+/// A packaged DMG under web/public/downloads (via `./scripts/package-dmg.sh
+/// --publish`) makes the download button live. No artifact, no live button.
 function findDmg(): { href: string; version: string } | null {
   try {
     const dir = path.join(process.cwd(), "public", "downloads");
@@ -28,70 +29,47 @@ export default async function Home() {
 
   return (
     <>
-      <h1>Loopa</h1>
-      <p className="tagline">reverse Strava for engineers</p>
-
-      <p style={{ maxWidth: 460 }}>
-        Track coding-agent completions.
-        <br />
-        Play your victory sound.
-        <br />
-        Compare goofy stats with friends.
-      </p>
-
-      <p className="row" style={{ marginTop: "1.2rem" }}>
-        <a className="cta" href="#download">
-          Download for macOS
-        </a>
-        <Link className="cta secondary" href="/leaderboard">
-          View leaderboard
-        </Link>
-        {user && (
-          <Link className="cta secondary" href="/dashboard">
-            Your dashboard
-          </Link>
-        )}
-      </p>
-
-      <h2>What it counts</h2>
-      <div className="kpis" style={{ maxWidth: 640 }}>
-        <div className="kpi">
-          <div className="label">Tickets completed</div>
-          <div className="value">42</div>
-          <div className="sub">agents finished, you took credit</div>
+      <div className="split" style={{ alignItems: "center", marginTop: "1rem" }}>
+        <div>
+          <h1 style={{ fontSize: "1.8rem" }}>Loopa</h1>
+          <p className="tagline">reverse Strava for engineers</p>
+          <p style={{ maxWidth: 400, fontSize: "1.02rem" }}>
+            Play music when your coding agent finishes.
+            <br />
+            Track the damage later.
+          </p>
+          <p className="row" style={{ marginTop: "1.1rem" }}>
+            <a className="cta" href="#download">
+              Download for macOS
+            </a>
+            <Link className="cta secondary" href="/leaderboard">
+              View leaderboard
+            </Link>
+            {user && (
+              <Link className="cta secondary" href="/dashboard">
+                Dashboard
+              </Link>
+            )}
+          </p>
         </div>
-        <div className="kpi">
-          <div className="label">Permission idle</div>
-          <div className="value">24m</div>
-          <div className="sub">the agent waited on you</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Loops endured</div>
-          <div className="value">89</div>
-          <div className="sub">the song kept going</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Victory noise</div>
-          <div className="value">2h 14m</div>
-          <div className="sub">dedication, not productivity</div>
-        </div>
+        <WidgetDemo />
       </div>
-      <p className="faint small">Example numbers. Yours will be worse in more interesting ways.</p>
 
       <h2>How it works</h2>
       <div className="panel">
         <ol className="steps" style={{ margin: 0 }}>
-          <li>Install the menu-bar app.</li>
-          <li>Connect Claude Code, Codex, Gemini CLI, or Grok — one click per tool, from the popover.</li>
-          <li>Agents finish work; your victory sound loops until you stop it; Loopa counts everything.</li>
-          <li>Sign in (optional) for the dashboard, badges, archetypes, and leaderboards.</li>
+          <li>Install the menu-bar widget. It works immediately — Loopa Ping comes built in.</li>
+          <li>Pick what plays when agents are <strong>Done</strong>, <strong>Paused</strong> on a permission prompt, or <strong>Working</strong>. Your files, your folders, your questionable taste.</li>
+          <li>Connect Claude Code, Codex, Gemini CLI, or Grok — one click per tool, from the widget.</li>
+          <li>The song loops until you stop it. Another ticket lands mid-song? It keeps playing. That&apos;s the feature.</li>
+          <li>Sign in later, if you want the gremlin stats: idle time, badges, archetypes, leaderboards.</li>
         </ol>
       </div>
 
       <h2 id="download">Download Loopa for macOS</h2>
       <div className="panel">
         <p className="muted small" style={{ marginTop: 0 }}>
-          Native menu-bar app. Requires macOS 13+, Apple Silicon or Intel.
+          Native menu-bar app. Requires macOS 13+, Apple Silicon or Intel. No account needed.
         </p>
         {dmg ? (
           <p className="row" style={{ marginBottom: 0 }}>

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { setPasswordHash, updateFlags, updateProfile, VISIBILITIES, type FlagKey } from "../../../lib/db";
-import { currentUser, hashPassword } from "../../../lib/auth";
+import { currentUser, hashPassword, verifyPassword } from "../../../lib/auth";
 
 export async function POST(req: Request) {
   const user = await currentUser();
@@ -35,6 +35,14 @@ export async function POST(req: Request) {
   if (typeof body.password === "string" && body.password.length > 0) {
     if (body.password.length < 4) {
       return NextResponse.json({ error: "Password must be at least 4 characters" }, { status: 400 });
+    }
+    // Changing an existing password requires the current one; setting a first
+    // password (pre-v0.4 token accounts) doesn't have one to check.
+    if (user.password_hash) {
+      const current = typeof body.current_password === "string" ? body.current_password : "";
+      if (!verifyPassword(current, user.password_hash)) {
+        return NextResponse.json({ error: "Current password is wrong" }, { status: 400 });
+      }
     }
     setPasswordHash(user.id, hashPassword(body.password));
   }

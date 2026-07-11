@@ -4,7 +4,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
+    private var panel: WidgetPanel!
     private var appState: AppState!
     private let server = SocketServer()
     private var cancellables = Set<AnyCancellable>()
@@ -16,16 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.image = Self.icon(playing: appState.isPlaying)
-            button.action = #selector(togglePopover)
+            button.action = #selector(togglePanel)
             button.target = self
             button.toolTip = "Loopa — reverse Strava for engineers"
         }
 
-        popover.behavior = .transient
-        popover.animates = false
-        popover.contentViewController = NSHostingController(
-            rootView: PopoverView().environmentObject(appState!)
-        )
+        panel = WidgetPanel(rootView: AnyView(PopoverView().environmentObject(appState!)))
 
         appState.$isPlaying
             .receive(on: DispatchQueue.main)
@@ -41,6 +37,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return state.handleIPC(request)
         }
         Persistence.logEvent("app-launched")
+
+        // First run: open the widget so onboarding is the first thing seen.
+        if appState.data.config.onboardingCompleted == false {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, !self.panel.isPresented else { return }
+                self.togglePanel()
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -55,13 +59,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
-    @objc private func togglePopover() {
+    @objc private func togglePanel() {
         guard let button = statusItem.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
+        if panel.isPresented {
+            panel.dismiss()
         } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            panel.present(relativeTo: button)
         }
     }
 }

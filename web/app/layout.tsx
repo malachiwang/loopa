@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { currentUser } from "../lib/auth";
+import { AccountMenu, NavLinks } from "../components/nav";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Loopa — reverse Strava for engineers",
-  description: "Track coding-agent completions. Play your victory sound. Compare stats with friends.",
+  description: "Play music when your coding agent finishes. Track the damage later.",
 };
 
 export const dynamic = "force-dynamic";
@@ -15,20 +16,24 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en">
       <body>
+        <div className="equalizer-bg" aria-hidden="true">
+          {Array.from({ length: 24 }, (_, i) => (
+            <span key={i} style={{ animationDelay: `${(i * 0.37) % 2.6}s`, animationDuration: `${2.2 + (i % 5) * 0.35}s` }} />
+          ))}
+        </div>
         <nav>
           <div className="shell">
             <Link href="/" className="brand">
               Loopa<span>.</span>
             </Link>
-            {user && <Link href="/dashboard">Dashboard</Link>}
-            <Link href="/leaderboard">Leaderboard</Link>
-            {user && <Link href="/activity">Activity</Link>}
-            {user && <Link href="/friends">Friends</Link>}
+            <NavLinks signedIn={user != null} />
             <span className="spacer" />
             {user ? (
-              <Link href="/settings">@{user.username}</Link>
+              <AccountMenu user={{ username: user.username, display_name: user.display_name, avatar_ext: user.avatar_ext }} />
             ) : (
-              <Link href="/login">Sign in</Link>
+              <Link href="/login" className="nav-link">
+                Sign in
+              </Link>
             )}
           </div>
         </nav>

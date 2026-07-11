@@ -1,13 +1,20 @@
 :root {
-  --bg: #0d0e11;
-  --panel: #14161b;
-  --panel-hover: #191c22;
-  --border: #262a33;
-  --text: #e6e8ec;
+  --bg: #09090b;
+  --panel: #121216;
+  --panel-hover: #1a1a20;
+  --border: #24242c;
+  --text: #ececf1;
   --muted: #8b909c;
   --faint: #5c6270;
-  --accent: #58c98a;
+  --accent: #1fd66b;
   --danger: #e5636f;
+  /* Layer tokens: decorative < content < nav < dropdowns/popovers < modal < toast */
+  --z-decor: 0;
+  --z-content: 1;
+  --z-nav: 50;
+  --z-dropdown: 100;
+  --z-modal: 200;
+  --z-toast: 300;
   color-scheme: dark;
 }
 
@@ -43,15 +50,45 @@ nav .shell {
   height: 52px;
 }
 
-nav a {
+nav {
+  background: rgba(9, 9, 11, 0.85);
+  backdrop-filter: blur(10px);
+  position: sticky;
+  top: 0;
+  z-index: var(--z-nav);
+}
+
+nav a,
+.nav-link {
   color: var(--muted);
   text-decoration: none;
   font-size: 0.86rem;
   font-weight: 500;
 }
 
-nav a:hover {
+nav a:hover,
+.nav-link:hover {
   color: var(--text);
+}
+
+.nav-link {
+  position: relative;
+  padding: 0.2rem 0;
+}
+
+.nav-link.active {
+  color: var(--text);
+}
+
+.nav-link.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 nav a.brand {
@@ -67,6 +104,124 @@ nav a.brand span {
 
 nav .spacer {
   flex: 1;
+}
+
+/* ---- account dropdown ---- */
+
+.account-menu {
+  position: relative;
+}
+
+.account-trigger {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 500;
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.account-trigger:hover {
+  border-color: var(--border);
+  background: var(--panel);
+  opacity: 1;
+}
+
+.account-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 180px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
+  z-index: var(--z-dropdown);
+}
+
+.account-dropdown a,
+.account-dropdown button {
+  text-align: left;
+  padding: 0.42rem 0.65rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  color: var(--text);
+  text-decoration: none;
+  background: transparent;
+  border: none;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.account-dropdown a:hover,
+.account-dropdown button:hover {
+  background: var(--panel-hover);
+  opacity: 1;
+}
+
+.account-dropdown button {
+  color: var(--danger);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+  margin-top: 0.25rem;
+}
+
+/* ---- equalizer background ---- */
+
+.equalizer-bg {
+  position: fixed;
+  inset: auto 0 0 0;
+  height: 120px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0 2vw;
+  opacity: 0.05;
+  pointer-events: none;
+  z-index: var(--z-decor);
+}
+
+.equalizer-bg span {
+  width: 2.2%;
+  height: 24%;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+  animation: eq-bounce 2.4s ease-in-out infinite alternate;
+  transform-origin: bottom;
+}
+
+@keyframes eq-bounce {
+  from {
+    transform: scaleY(0.25);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .equalizer-bg span {
+    animation: none;
+    transform: scaleY(0.4);
+  }
+}
+
+/* Content sits above the decorative layer only; nav (and its dropdown) keep
+   their own higher tokens — this rule previously flattened nav to the same
+   layer as main, which is exactly how the dropdown ended up underneath the
+   homepage demo card. */
+main,
+footer {
+  position: relative;
+  z-index: var(--z-content);
 }
 
 main.shell {
@@ -377,6 +532,68 @@ hr {
   border: none;
   border-top: 1px solid var(--border);
   margin: 1.5rem 0;
+}
+
+/* ---- auth ---- */
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.9rem 0;
+  color: var(--faint);
+  font-size: 0.75rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+/* ---- widget demo ---- */
+
+.demo-widget {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  max-width: 360px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+}
+
+.demo-scrubber {
+  flex: 1;
+  height: 4px;
+  background: var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.demo-scrubber-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.9s linear;
+}
+
+/* ---- user rows (avatar + name) ---- */
+
+.user-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+/* ---- pagination ---- */
+
+.pager {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.8rem 0;
+  font-size: 0.82rem;
+  color: var(--muted);
 }
 
 ol.steps {

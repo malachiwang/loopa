@@ -5,6 +5,10 @@ import Foundation
 enum Tool: String, CaseIterable {
     case claude, codex, gemini, grok
 
+    /// The compact widget shows only the core three; Grok stays available
+    /// via the CLI (copy-hook/test-hook) without cluttering the widget.
+    static let widgetTools: [Tool] = [.claude, .codex, .gemini]
+
     var displayName: String {
         switch self {
         case .claude: "Claude Code"
@@ -94,8 +98,8 @@ enum ToolStatus: Equatable {
         switch self {
         case .connected: "Connected"
         case .notConnected: "Not connected"
-        case .stalePath: "Stale path"
-        case .manualSetup: "Manual setup"
+        case .stalePath: "Needs update"
+        case .manualSetup: "Setup needed"
         case .experimental: "Experimental"
         case .invalidConfig: "Invalid config"
         }

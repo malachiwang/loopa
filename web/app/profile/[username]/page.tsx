@@ -11,6 +11,7 @@ import {
 } from "../../../lib/db";
 import { BADGE_BY_KEY, computeRatings, RATINGS_DISCLAIMER } from "../../../lib/personality";
 import { currentUser } from "../../../lib/auth";
+import { Avatar } from "../../../components/avatar";
 import { ProfileCard } from "../../../components/profile-card";
 import { FriendButton } from "./friend-button";
 import { CopyLinkButton } from "./copy-link";
@@ -30,13 +31,16 @@ export default async function ProfilePage({ params }: { params: Promise<{ userna
   return (
     <>
       <div className="row" style={{ justifyContent: "space-between" }}>
-        <div>
-          <h1>{user.display_name ?? `@${user.username}`}</h1>
-          <p className="muted small" style={{ margin: 0 }}>
-            @{user.username} · joined {new Date(user.created_at).toLocaleDateString()}
-            {user.visibility !== "public" && ` · ${user.visibility === "friends" ? "friends-only" : "private"} profile`}
-          </p>
-        </div>
+        <span className="user-cell" style={{ gap: "0.8rem" }}>
+          <Avatar user={user} size={64} />
+          <div>
+            <h1 style={{ marginBottom: 0 }}>{user.display_name ?? `@${user.username}`}</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              @{user.username} · joined {new Date(user.created_at).toLocaleDateString()}
+              {user.visibility !== "public" && ` · ${user.visibility === "friends" ? "friends-only" : "private"} profile`}
+            </p>
+          </div>
+        </span>
         <span className="row">
           <CopyLinkButton username={user.username} />
           {viewer && !isSelf && (

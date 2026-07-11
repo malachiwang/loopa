@@ -1,89 +1,108 @@
 import AppKit
 import Combine
 
+/// What the agent is doing, as far as Loopa can tell from hook events.
+enum AgentDisplayStatus: String {
+    case working = "Working"
+    case done = "Done"
+    case paused = "Paused"
+    case idle = "Idle"
+    case unknown = "Unknown"
+}
+
 /// Single source of truth while the app is running. State mutations happen on
 /// the main queue; blocking network work (sync/sign-in) runs off-main and
 /// marshals state access through `DispatchQueue.main.sync`.
+///
+/// Playback follows the soundboard model: each agent state (Done / Paused /
+/// Working) has its own SoundSetting, and `activeState` tracks whose sound is
+/// currently playing. Track/position memory is per-state so Done retriggers
+/// resume mid-song no matter what alarmed in between.
 final class AppState: NSObject, ObservableObject {
     @Published var data: LoopaData
     @Published var isPlaying = false
+    @Published var activeState: AgentSoundState?
+    @Published var agentStatus: AgentDisplayStatus = .unknown
+    @Published var agentSource: String?
     @Published var lastError: String?
     @Published var syncMessage: String?
     @Published var isSyncing = false
     @Published var toolStatuses: [Tool: ToolStatus] = [:]
     @Published var currentArtwork: NSImage?
+    @Published var currentTitle: String?
+    @Published var currentArtist: String?
+    @Published var showCatalogPicker = false
+    @Published var catalogTarget: AgentSoundState = .done
 
     private let audio = AudioController()
     private var playbackStartedAt: Date?
-    // Unlike playbackStartedAt (reset by the 30s checkpoint), this marks the
-    // whole play segment so playback_stop events carry a true duration.
     private var playbackSegmentStartedAt: Date?
+    // Spotify desktop playback (SpotifyDesktop.swift). When active, position/
+    // duration/metadata come from 1s AppleScript polls instead of AVAudioPlayer.
+    private var spotifyActive = false
+    private var spotifyPosition: Double = 0
+    private var spotifyDuration: Double = 0
+    private var spotifyArtworkURL: String?
     private var ticker: Timer?
     private var ticksSinceSave = 0
 
     // Idle tracking (in-memory; folded into stats when a window closes).
     private var pendingPermissionWaits: [String: Date] = [:]
     private var postTicketIdleStartedAt: Date?
-    private var alarmActive = false
-    private static let idleCapSeconds: Double = 4 * 3600 // sanity cap on any one idle window
+    private static let idleCapSeconds: Double = 4 * 3600
 
     override init() {
         Persistence.ensureDirectory()
         data = Persistence.loadData()
         super.init()
         audio.onTrackFinished = { [weak self] in self?.trackFinished() }
-        primeCurrentSound()
+        primeStoppedPlayer()
         applyPendingTriggers()
     }
 
     // MARK: - Display helpers
 
     var stateLabel: String {
-        if isPlaying { return alarmActive ? "Alarm" : "Playing" }
-        if resolveSoundURL() == nil { return "No sound" }
-        return data.session.savedResumePosition > 1 ? "Paused" : "Ready"
+        if isPlaying { return activeState == .paused ? "Alarm" : "Playing" }
+        if doneMemory.resumePosition > 1 { return "Paused" }
+        return "Ready"
     }
 
-    var currentSoundLabel: String {
-        switch data.config.soundSource {
-        case .builtInPing:
-            return SoundLibrary.pingLabel
-        case .localFile:
-            return data.config.selectedSongLabel ?? "No file chosen"
-        case .localFolderPlaylist:
-            if let track = data.session.currentTrackPath {
-                return (track as NSString).lastPathComponent
-            }
-            return data.config.folderLabel ?? "No folder chosen"
-        case .appleMusicExperimental, .spotifyFuture:
-            return "Unavailable"
-        }
+    var doneMemory: PlaybackMemory { data.session.memory(for: .done) }
+
+    /// Title/subtitle for the player section: the active sound, or the Done
+    /// sound while stopped (that's what Start/resume will play).
+    var displayState: AgentSoundState { activeState ?? .done }
+
+    var currentSoundTitle: String {
+        if let title = currentTitle, !title.isEmpty { return title }
+        return Soundboard.title(for: data.config.sound(for: displayState), memory: data.session.memory(for: displayState))
     }
 
-    var soundSubtitle: String {
-        switch data.config.soundSource {
-        case .builtInPing:
+    /// Metadata rules: never repeat the title, always say where the sound
+    /// comes from. "Loopa Ping / Built-in sound", "bellyache / Billie Eilish
+    /// · Spotify", "track.mp3 / Local file", "song / Folder playlist · Shuffle".
+    var currentSoundSubtitle: String {
+        let setting = data.config.sound(for: displayState)
+        let artist = (currentArtist?.isEmpty == false ? currentArtist : nil) ?? setting.providerItem?.artist
+        switch setting.kind {
+        case .builtInPing, .builtInAlarm:
             return "Built-in sound"
         case .localFile:
-            if let path = data.config.selectedSongPath, !FileManager.default.fileExists(atPath: path) {
-                return "File is missing — pick another or switch sources."
-            }
-            return "Local file"
+            return artist.map { "\($0) · Local file" } ?? "Local file"
         case .localFolderPlaylist:
-            let count = playlistTracks().count
-            let name = data.config.folderLabel ?? "folder"
-            return "\(name) · \(count) track\(count == 1 ? "" : "s") · \(data.config.playlistMode.label)"
+            let base = "Folder playlist · \(setting.playlistMode.label)"
+            return artist.map { "\($0) · \(base)" } ?? base
+        case .spotify:
+            return artist.map { "\($0) · Spotify" } ?? "Spotify"
         case .appleMusicExperimental, .spotifyFuture:
-            return "Not available yet."
+            return "Not available"
         }
     }
 
-    /// Persisted total plus the currently running playback segment.
     var displayedPlaySeconds: Double {
         var total = data.session.totalPlaySeconds
-        if let started = playbackStartedAt {
-            total += Date().timeIntervalSince(started)
-        }
+        if let started = playbackStartedAt { total += Date().timeIntervalSince(started) }
         return total
     }
 
@@ -112,109 +131,426 @@ final class AppState: NSObject, ObservableObject {
         Persistence.loadEvents().filter { $0.syncedAt == nil }.count
     }
 
+    /// Today's numbers from the local event store (cheap at the 500-event cap).
+    func todayStats() -> (tickets: Int, permissionIdle: Double, postTicketIdle: Double) {
+        let calendar = Calendar.current
+        var tickets = 0
+        var perm: Double = 0
+        var post: Double = 0
+        for event in Persistence.loadEvents() where calendar.isDateInToday(event.occurredAt) {
+            if event.eventType == .completion { tickets += 1 }
+            if event.idleCategory == .permissionIdle { perm += event.idleSeconds ?? 0 }
+            if event.idleCategory == .postTicketIdle { post += event.idleSeconds ?? 0 }
+        }
+        return (tickets, perm + inFlightPermissionIdle(), post)
+    }
+
+    private func inFlightPermissionIdle() -> Double {
+        let now = Date()
+        return pendingPermissionWaits.values.reduce(0) { $0 + min(now.timeIntervalSince($1), Self.idleCapSeconds) }
+    }
+
     // MARK: - Scrubber
 
     var playbackPosition: Double {
-        isPlaying ? audio.currentTime : data.session.savedResumePosition
+        if spotifyActive { return spotifyPosition }
+        return isPlaying ? audio.currentTime : data.session.memory(for: displayState).resumePosition
     }
 
-    var playbackDuration: Double { audio.duration }
+    var playbackDuration: Double {
+        if spotifyActive { return spotifyDuration }
+        if displaySetting.kind == .spotify {
+            return Double(displaySetting.providerItem?.durationMs ?? 0) / 1000.0
+        }
+        return audio.duration
+    }
 
     func seek(to position: Double) {
+        if spotifyActive {
+            spotifyPosition = position
+            DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.seek(to: position) }
+            objectWillChange.send()
+            return
+        }
         audio.seek(to: position)
         if !isPlaying {
-            data.session.savedResumePosition = position
+            var memory = data.session.memory(for: displayState)
+            memory.resumePosition = position
+            data.session.setMemory(memory, for: displayState)
             save()
         }
         objectWillChange.send()
     }
 
-    // MARK: - Sound resolution & playlists
+    // MARK: - Playback core
 
-    private static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf"]
-
-    func playlistTracks() -> [URL] {
-        guard let folder = data.config.folderPath else { return [] }
-        let url = URL(fileURLWithPath: folder)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return [] }
-        return names
-            .filter { Self.audioExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            .map { url.appendingPathComponent($0) }
+    func canPlay(_ state: AgentSoundState) -> Bool {
+        let setting = data.config.sound(for: state)
+        if setting.kind == .spotify {
+            return (setting.providerItem != nil && SpotifyDesktop.isInstalled) || SoundLibrary.ensurePing() != nil
+        }
+        return Soundboard.resolve(setting: setting, memory: data.session.memory(for: state)) != nil
+            || SoundLibrary.ensurePing() != nil
     }
 
-    func resolveSoundURL() -> URL? {
-        switch data.config.soundSource {
-        case .builtInPing:
-            return SoundLibrary.ensurePing()
-        case .localFile:
-            guard let path = data.config.selectedSongPath,
-                  FileManager.default.fileExists(atPath: path) else { return nil }
-            return URL(fileURLWithPath: path)
-        case .localFolderPlaylist:
-            let tracks = playlistTracks()
-            guard !tracks.isEmpty else { return nil }
-            if let current = data.session.currentTrackPath,
-               tracks.contains(where: { $0.path == current }) {
-                return URL(fileURLWithPath: current)
+    /// Catalog picker assignment: a confirmed provider track becomes a
+    /// state's sound, rendered exactly like local tracks.
+    func assignProviderTrack(_ item: ProviderItem, to state: AgentSoundState) {
+        updateSound(for: state) { setting in
+            setting.kind = .spotify
+            setting.enabled = true
+            setting.providerItem = item
+        }
+        data.session.setMemory(PlaybackMemory(), for: state)
+        if state == displayState, !isPlaying {
+            currentTitle = item.title
+            currentArtist = item.artist
+            loadArtwork(fromURLString: item.artworkURL)
+        }
+        save()
+    }
+
+    /// Starts (or continues) the sound for a state. The core rule: triggering
+    /// the same state while its sound is already playing does NOT restart it.
+    private func play(state: AgentSoundState, freshEvent: Bool = false, forceRestart: Bool = false) {
+        var setting = data.config.sound(for: state)
+        guard setting.enabled else { return }
+
+        if isPlaying, activeState == state, !forceRestart {
+            return // the music never stopped — that's the whole joke
+        }
+        if isPlaying, activeState != state {
+            // Switching states: remember where the old sound was.
+            if spotifyActive {
+                spotifyActive = false
+                DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+            } else {
+                saveActiveMemory()
+                audio.pause()
             }
-            let pick = data.config.playlistMode == .shuffle ? tracks.randomElement()! : tracks[0]
-            data.session.currentTrackPath = pick.path
-            return pick
-        case .appleMusicExperimental, .spotifyFuture:
-            return nil
+            foldElapsedPlayTime()
+            isPlaying = false
         }
-    }
 
-    private func nextPlaylistTrack() -> URL? {
-        let tracks = playlistTracks()
-        guard !tracks.isEmpty else { return nil }
-        let currentIndex = data.session.currentTrackPath.flatMap { current in
-            tracks.firstIndex { $0.path == current }
-        }
-        switch data.config.playlistMode {
-        case .repeatOne:
-            return currentIndex.map { tracks[$0] } ?? tracks[0]
-        case .sequential:
-            guard let i = currentIndex else { return tracks[0] }
-            return tracks[(i + 1) % tracks.count]
-        case .shuffle:
-            if tracks.count == 1 { return tracks[0] }
-            var pick = tracks.randomElement()!
-            while pick.path == data.session.currentTrackPath, tracks.count > 1 {
-                pick = tracks.randomElement()!
+        if setting.kind == .spotify {
+            if setting.providerItem != nil, SpotifyDesktop.isInstalled {
+                playSpotify(setting: setting, state: state)
+                return
             }
-            return pick
+            // No track assigned or Spotify gone: degrade like any missing sound.
+            lastError = SpotifyDesktop.isInstalled
+                ? "No Spotify track assigned for \(state.label). Using Loopa Ping — pick one in the catalog."
+                : "Spotify isn't installed. Using Loopa Ping."
+            setting = SoundSetting(enabled: true, kind: .builtInPing)
+        }
+
+        var memory = data.session.memory(for: state)
+        if freshEvent, setting.newTrackPerEvent, setting.kind == .localFolderPlaylist,
+           let next = Soundboard.nextTrack(setting: setting, current: memory.trackPath) {
+            memory = PlaybackMemory(trackPath: next.path, resumePosition: 0)
+        }
+
+        var url = Soundboard.resolve(setting: setting, memory: memory)
+        var effectiveSetting = setting
+        if url == nil {
+            // Never crash into silence: degrade to the built-in ping.
+            url = SoundLibrary.ensurePing()
+            memory = PlaybackMemory()
+            effectiveSetting = SoundSetting(enabled: true, kind: .builtInPing)
+            lastError = setting.kind == .localFolderPlaylist
+                ? "Playlist empty or missing. Using Loopa Ping — pick a folder in the soundboard."
+                : "Sound missing. Using Loopa Ping."
+        }
+        guard let url else {
+            lastError = "No playable sound available."
+            return
+        }
+
+        if effectiveSetting.kind == .localFolderPlaylist { memory.trackPath = url.path }
+        // Alarms start at the top; music resumes where it left off.
+        let position = effectiveSetting.kind == .builtInAlarm ? 0 : memory.resumePosition
+        do {
+            try audio.play(url: url, from: position, volume: data.config.volume)
+            isPlaying = true
+            activeState = state
+            if lastError?.hasPrefix("Playback failed") == true { lastError = nil }
+            playbackStartedAt = Date()
+            playbackSegmentStartedAt = Date()
+            data.session.setMemory(memory, for: state)
+            loadMetadata(for: url, setting: effectiveSetting)
+            startTicker()
+        } catch {
+            lastError = "Playback failed: \(error.localizedDescription)"
+            Persistence.logEvent("error", detail: lastError)
         }
     }
 
-    private func primeCurrentSound() {
-        guard let url = resolveSoundURL() else { return }
-        try? audio.prime(url: url)
-        loadArtwork(for: url)
+    /// Starts (or resumes in place) an assigned Spotify track on the desktop
+    /// app, pinned on repeat. Position lives inside Spotify — pause/resume
+    /// keeps it, which gives us the same no-restart semantics as local sounds.
+    private func playSpotify(setting: SoundSetting, state: AgentSoundState) {
+        guard let item = setting.providerItem else { return }
+        let uri = item.itemId
+        let volume = Int(data.config.volume)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let current = SpotifyDesktop.nowPlaying()
+            if let current, current.trackId == uri, !current.isPlaying {
+                SpotifyDesktop.resume()
+            } else if current?.trackId != uri {
+                _ = SpotifyDesktop.playTrack(uri: uri)
+            }
+            SpotifyDesktop.setVolume(volume)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isPlaying = true
+                self.spotifyActive = true
+                self.activeState = state
+                self.lastError = nil
+                self.playbackStartedAt = Date()
+                self.playbackSegmentStartedAt = Date()
+                self.currentTitle = item.title
+                self.currentArtist = item.artist
+                self.spotifyDuration = Double(item.durationMs ?? 0) / 1000.0
+                self.loadArtwork(fromURLString: item.artworkURL)
+                self.startTicker()
+            }
+        }
     }
 
-    private func loadArtwork(for url: URL) {
-        if data.config.soundSource == .builtInPing {
-            currentArtwork = nil // UI draws the Loopa Ping placeholder
+    /// One AppleScript poll per ticker second while Spotify is active:
+    /// position, duration, metadata, artwork — and if the user paused inside
+    /// Spotify itself, Loopa respects it as a stop.
+    private func pollSpotify() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let now = SpotifyDesktop.nowPlaying()
+            DispatchQueue.main.async {
+                guard let self, self.spotifyActive, let now else { return }
+                self.spotifyPosition = now.positionSeconds
+                self.spotifyDuration = now.durationSeconds
+                self.currentTitle = now.title
+                self.currentArtist = now.artist
+                if now.artworkURL != self.spotifyArtworkURL {
+                    self.spotifyArtworkURL = now.artworkURL
+                    self.loadArtwork(fromURLString: now.artworkURL)
+                }
+                if !now.isPlaying {
+                    self.spotifyStoppedExternally()
+                }
+            }
+        }
+    }
+
+    private func spotifyStoppedExternally() {
+        guard isPlaying, spotifyActive else { return }
+        spotifyActive = false
+        foldElapsedPlayTime()
+        isPlaying = false
+        activeState = nil
+        stopTicker()
+        closePostTicketIdle(reason: "user paused in Spotify")
+        Persistence.logEvent("stop", detail: "paused in Spotify")
+        save()
+    }
+
+    private func loadArtwork(fromURLString urlString: String?) {
+        guard let urlString, let url = URL(string: urlString) else {
+            currentArtwork = nil
             return
         }
         Task { @MainActor [weak self] in
-            let data = await Artwork.loadData(from: url)
-            self?.currentArtwork = data.flatMap { NSImage(data: $0) }
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+            self?.currentArtwork = NSImage(data: data)
+        }
+    }
+
+    private func saveActiveMemory() {
+        guard let state = activeState, !spotifyActive else { return }
+        var memory = data.session.memory(for: state)
+        memory.resumePosition = audio.currentTime
+        if let loaded = audio.loadedURL, data.config.sound(for: state).kind == .localFolderPlaylist {
+            memory.trackPath = loaded.path
+        }
+        data.session.setMemory(memory, for: state)
+    }
+
+    func stopPlayback(reason: String, userInitiated: Bool = true) {
+        guard isPlaying else { return }
+        if spotifyActive {
+            spotifyActive = false
+            DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+        } else {
+            saveActiveMemory()
+            audio.pause()
+        }
+        let segmentSeconds = playbackSegmentStartedAt.map { Date().timeIntervalSince($0) }
+        playbackSegmentStartedAt = nil
+        foldElapsedPlayTime()
+        isPlaying = false
+        activeState = nil
+        data.session.lastStopAt = Date()
+        stopTicker()
+
+        var evt = CompletionEvent(source: "manual", eventName: reason, eventType: .playbackStop,
+                                  durationSeconds: segmentSeconds)
+        if userInitiated, let idle = closePostTicketIdle(reason: "user stopped music") {
+            evt.idleCategory = .postTicketIdle
+            evt.idleSeconds = idle
+        }
+        recordEvent(evt)
+        Persistence.logEvent("stop", detail: reason)
+        save()
+    }
+
+    /// Resume/start from the widget: plays the Done sound (the main music).
+    func resumeFromWidget() {
+        guard !isPlaying else { return }
+        play(state: .done)
+        Persistence.logEvent("resume", detail: "from widget")
+        save()
+    }
+
+    /// Preview a state's sound without touching stats or agent status.
+    func previewSound(_ state: AgentSoundState) {
+        var setting = data.config.sound(for: state)
+        if !setting.enabled {
+            // Previewing an Off sound is a legitimate "what would this be" ask.
+            setting.enabled = true
+            data.config.setSound(setting, for: state)
+            play(state: state, forceRestart: true)
+            setting.enabled = false
+            data.config.setSound(setting, for: state)
+        } else {
+            play(state: state, forceRestart: true)
+        }
+        Persistence.logEvent("preview", detail: state.rawValue)
+        save()
+    }
+
+    func togglePlayPause() {
+        if isPlaying {
+            stopPlayback(reason: "pause")
+        } else {
+            resumeFromWidget()
+        }
+    }
+
+    /// Transport toggles apply to the display state's playlist; single
+    /// sources always loop, so the buttons only matter for folders.
+    var displaySetting: SoundSetting { data.config.sound(for: displayState) }
+
+    func toggleShuffle() {
+        updateSound(for: displayState) {
+            $0.playlistMode = $0.playlistMode == .shuffle ? .sequential : .shuffle
+        }
+    }
+
+    func toggleRepeatOne() {
+        updateSound(for: displayState) {
+            $0.playlistMode = $0.playlistMode == .repeatOne ? .sequential : .repeatOne
+        }
+    }
+
+    func skip() {
+        changeTrack(direction: 1)
+    }
+
+    func previousTrack() {
+        changeTrack(direction: -1)
+    }
+
+    private func changeTrack(direction: Int) {
+        let state = displayState
+        let setting = data.config.sound(for: state)
+        let current = data.session.memory(for: state).trackPath
+        let next = direction > 0
+            ? Soundboard.nextTrack(setting: setting, current: current)
+            : Soundboard.previousTrack(setting: setting, current: current)
+        guard let next else { return }
+        data.session.setMemory(PlaybackMemory(trackPath: next.path, resumePosition: 0), for: state)
+        if isPlaying {
+            try? audio.play(url: next, from: 0, volume: data.config.volume)
+            loadMetadata(for: next, setting: setting)
+        } else {
+            try? audio.prime(url: next)
+            loadMetadata(for: next, setting: setting)
+            objectWillChange.send()
+        }
+        save()
+    }
+
+    /// A track played to its end: count the loop, then play what follows.
+    private func trackFinished() {
+        guard let state = activeState else { return }
+        data.session.loopsCompleted += 1
+        data.lifetime.loopsFinished += 1
+        Persistence.logEvent("loop", detail: "loops=\(data.session.loopsCompleted)")
+
+        let setting = data.config.sound(for: state)
+        let current = data.session.memory(for: state).trackPath ?? audio.loadedURL?.path
+        guard let next = Soundboard.trackAfterFinish(setting: setting, current: current)
+            ?? SoundLibrary.ensurePing() else { return }
+        data.session.setMemory(PlaybackMemory(trackPath: setting.kind == .localFolderPlaylist ? next.path : nil, resumePosition: 0), for: state)
+        if next != audio.loadedURL {
+            loadMetadata(for: next, setting: setting)
+        }
+        try? audio.play(url: next, from: 0, volume: data.config.volume)
+        save()
+    }
+
+    private func primeStoppedPlayer() {
+        let setting = data.config.doneSound
+        if setting.kind == .spotify, let item = setting.providerItem {
+            currentTitle = item.title
+            currentArtist = item.artist
+            loadArtwork(fromURLString: item.artworkURL)
+            return
+        }
+        let memory = data.session.memory(for: .done)
+        if let url = Soundboard.resolve(setting: setting, memory: memory) {
+            try? audio.prime(url: url)
+            loadMetadata(for: url, setting: setting)
+        }
+    }
+
+    private func loadMetadata(for url: URL, setting: SoundSetting) {
+        switch setting.kind {
+        case .builtInPing:
+            currentArtwork = nil
+            currentTitle = SoundLibrary.pingLabel
+            currentArtist = nil
+        case .builtInAlarm:
+            currentArtwork = nil
+            currentTitle = SoundLibrary.alarmLabel
+            currentArtist = nil
+        default:
+            currentTitle = url.lastPathComponent
+            currentArtist = nil
+            Task { @MainActor [weak self] in
+                let metadata = await Artwork.loadMetadata(from: url)
+                guard let self, self.audio.loadedURL == url else { return }
+                self.currentArtwork = metadata.artworkData.flatMap { NSImage(data: $0) }
+                if let title = metadata.title, !title.isEmpty { self.currentTitle = title }
+                self.currentArtist = metadata.artist
+            }
+        }
+    }
+
+    private func foldElapsedPlayTime() {
+        if let started = playbackStartedAt {
+            let elapsed = Date().timeIntervalSince(started)
+            data.session.totalPlaySeconds += elapsed
+            data.lifetime.victoryNoiseSeconds += elapsed
+            playbackStartedAt = nil
         }
     }
 
     // MARK: - Event handling (the whole point of Loopa)
 
-    /// Every agent signal flows through here. Completions always count a
-    /// ticket; what the music does depends on the playback mode.
     @discardableResult
     func handleEvent(type: EventType, event: String, source rawSource: String) -> String {
         let source = EventSource.normalize(rawSource)
         data.session.lastTriggerAt = Date()
 
-        // Any non-permission event from a source means it's no longer waiting.
         if type != .permissionWaitStart {
             endPermissionWait(source: source)
         }
@@ -232,13 +568,14 @@ final class AppState: NSObject, ObservableObject {
         case .permissionWaitStart:
             return handlePermissionWaitStart(event: event, source: source)
         case .permissionWaitEnd:
-            // Explicit end (rare; usually inferred from the next event).
             recordEvent(CompletionEvent(source: source, eventName: event, eventType: .permissionWaitEnd))
             return "Permission wait ended (\(source))."
         case .workEnd:
             recordEvent(CompletionEvent(source: source, eventName: event, eventType: .workEnd))
-            if data.config.playbackMode == .reverse, isPlaying {
-                stopPlayback(reason: "work ended (reverse mode)", userInitiated: false)
+            agentStatus = .idle
+            agentSource = source
+            if activeState == .working {
+                stopPlayback(reason: "work ended", userInitiated: false)
             }
             return "Work end noted (\(source))."
         case .playbackStart, .playbackStop:
@@ -251,8 +588,9 @@ final class AppState: NSObject, ObservableObject {
         data.session.ticketsCompleted += 1
         data.session.completionsBySource[source, default: 0] += 1
         let tickets = data.session.ticketsCompleted
+        agentStatus = .done
+        agentSource = source
 
-        // A completion closes any previous unacknowledged window and opens a new one.
         closePostTicketIdle(reason: "next completion")
         postTicketIdleStartedAt = Date()
 
@@ -260,59 +598,28 @@ final class AppState: NSObject, ObservableObject {
         Persistence.logEvent("completion", detail: "event=\(event) source=\(source) tickets=\(tickets)")
         checkSessionGoal()
 
-        switch data.config.playbackMode {
-        case .completion:
-            if isPlaying {
+        if data.config.doneSound.enabled {
+            let wasPlayingDone = isPlaying && activeState == .done
+            play(state: .done, freshEvent: true)
+            notify("\(displayName(source)) finished. Loopa started.")
+            if wasPlayingDone {
                 return "Ticket #\(tickets) counted (\(source)). The victory music never stopped."
             }
-            return startVictoryPlayback(tickets: tickets, source: source)
-        case .reverse:
-            if isPlaying {
-                stopPlayback(reason: "agent finished (reverse mode)", userInitiated: false)
-                notify("\(displayName(source)) finished — music off. Your turn.")
-                return "Ticket #\(tickets) counted (\(source)). Reverse mode: music stopped."
-            }
-            return "Ticket #\(tickets) counted (\(source)). Reverse mode: staying quiet."
-        case .permissionAlarm:
-            // endPermissionWait above already silenced the alarm if it was ringing.
-            return "Ticket #\(tickets) counted (\(source)). Permission-alarm mode: staying quiet."
+            return "Ticket #\(tickets) counted (\(source)). Done sound \(doneMemory.resumePosition > 1 ? "resumed" : "started")."
         }
-    }
-
-    private func startVictoryPlayback(tickets: Int, source: String) -> String {
-        guard let url = resolveVictoryTrack() else {
-            let problem = data.config.soundSource == .localFile
-                ? "the selected sound file is missing"
-                : "no playable sound is available"
-            lastError = "Ticket counted, but \(problem)."
-            notify("A \(source) run finished — but \(problem). Open Loopa to fix the sound.")
-            return "Ticket #\(tickets) counted (\(source)), but \(problem). Open Loopa to fix it."
+        // Done sound off: an active Working sound ends with the work.
+        if activeState == .working {
+            stopPlayback(reason: "agent finished", userInitiated: false)
+            notify("\(displayName(source)) finished — music off. Your turn.")
+            return "Ticket #\(tickets) counted (\(source)). Working sound stopped."
         }
-        do {
-            let resumed = data.session.savedResumePosition > 1
-            try startPlayback(url: url, from: data.session.savedResumePosition)
-            notify("\(displayName(source)) finished. Loopa started.")
-            return "Ticket #\(tickets) counted (\(source)). Victory music \(resumed ? "resumed" : "started")."
-        } catch {
-            lastError = "Playback failed: \(error.localizedDescription)"
-            Persistence.logEvent("error", detail: lastError)
-            return "Ticket #\(tickets) counted (\(source)), but playback failed: \(error.localizedDescription)"
-        }
-    }
-
-    /// The track a fresh trigger should play. "New track per ticket" picks a
-    /// fresh playlist track instead of resuming the previous one.
-    private func resolveVictoryTrack() -> URL? {
-        if data.config.soundSource == .localFolderPlaylist, data.config.newTrackPerTicket,
-           let next = nextPlaylistTrack() {
-            setCurrentTrack(next)
-            return next
-        }
-        return resolveSoundURL()
+        return "Ticket #\(tickets) counted (\(source)). Done sound is off."
     }
 
     private func handleWorkStart(event: String, source: String) -> String {
         let idle = closePostTicketIdle(reason: "work started")
+        agentStatus = .working
+        agentSource = source
         var evt = CompletionEvent(source: source, eventName: event, eventType: .workStart)
         if let idle {
             evt.idleCategory = .postTicketIdle
@@ -321,34 +628,31 @@ final class AppState: NSObject, ObservableObject {
         recordEvent(evt)
         Persistence.logEvent("work-start", detail: "source=\(source)")
 
-        if data.config.playbackMode == .reverse, !isPlaying, let url = resolveSoundURL() {
-            try? startPlayback(url: url, from: data.session.savedResumePosition)
-            return "Work started (\(source)). Reverse mode: music on while the agent runs."
+        if data.config.workingSound.enabled {
+            play(state: .working, freshEvent: true)
+            return "Work started (\(source)). Working sound on."
         }
         return "Work started (\(source))."
     }
 
     private func handlePermissionWaitStart(event: String, source: String) -> String {
-        // Refresh rather than stack if a wait was already open for this source.
-        endPermissionWait(source: source)
+        endPermissionWait(source: source) // refresh rather than stack
         pendingPermissionWaits[source] = Date()
         data.session.permissionPrompts += 1
         data.lifetime.permissionPrompts += 1
+        agentStatus = .paused
+        agentSource = source
         recordEvent(CompletionEvent(source: source, eventName: event, eventType: .permissionWaitStart))
         Persistence.logEvent("permission-wait", detail: "source=\(source)")
-
-        if data.config.playbackMode == .permissionAlarm, !isPlaying, let url = resolveSoundURL() {
-            try? startPlayback(url: url, from: 0)
-            alarmActive = true
-            notify("\(displayName(source)) is waiting on a permission prompt.")
-            return "Permission wait started (\(source)). Alarm on."
-        }
         notify("\(displayName(source)) is waiting on a permission prompt.")
+
+        if data.config.pausedSound.enabled {
+            play(state: .paused, freshEvent: true)
+            return "Permission wait started (\(source)). Paused sound on."
+        }
         return "Permission wait started (\(source))."
     }
 
-    /// Closes an open permission window for a source; the duration is an
-    /// estimate (measured to the next signal from that source).
     private func endPermissionWait(source: String) {
         guard let start = pendingPermissionWaits.removeValue(forKey: source) else { return }
         let idle = min(Date().timeIntervalSince(start), Self.idleCapSeconds)
@@ -359,12 +663,11 @@ final class AppState: NSObject, ObservableObject {
             idleCategory: .permissionIdle, idleSeconds: idle
         ))
         Persistence.logEvent("permission-idle", detail: "source=\(source) seconds=\(Int(idle))")
-        if alarmActive, pendingPermissionWaits.isEmpty {
+        if activeState == .paused, pendingPermissionWaits.isEmpty {
             stopPlayback(reason: "permission answered", userInitiated: false)
         }
     }
 
-    /// Returns the closed window's length, if one was open.
     @discardableResult
     private func closePostTicketIdle(reason: String) -> Double? {
         guard let started = postTicketIdleStartedAt else { return nil }
@@ -384,94 +687,66 @@ final class AppState: NSObject, ObservableObject {
         Tool(rawValue: source)?.displayName ?? source.capitalized
     }
 
-    // MARK: - Playback
+    // MARK: - Soundboard configuration
 
-    private func startPlayback(url: URL, from position: Double) throws {
-        try audio.play(url: url, from: position, volume: data.config.volume)
-        isPlaying = true
-        lastError = nil
-        playbackStartedAt = Date()
-        playbackSegmentStartedAt = Date()
-        if audio.loadedURL != url || currentArtwork == nil {
-            loadArtwork(for: url)
+    func updateSound(for state: AgentSoundState, mutate: (inout SoundSetting) -> Void) {
+        var setting = data.config.sound(for: state)
+        mutate(&setting)
+        data.config.setSound(setting, for: state)
+        if activeState == state, isPlaying, !setting.enabled {
+            stopPlayback(reason: "sound disabled", userInitiated: false)
         }
-        startTicker()
-    }
-
-    func resumeFromWidget() {
-        guard !isPlaying, let url = resolveSoundURL() else { return }
-        do {
-            try startPlayback(url: url, from: data.session.savedResumePosition)
-            Persistence.logEvent("resume", detail: "from widget")
-        } catch {
-            lastError = "Couldn't play: \(error.localizedDescription)"
-            Persistence.logEvent("error", detail: lastError)
-        }
+        Persistence.logEvent("soundboard", detail: "\(state.rawValue)=\(Soundboard.summary(for: setting))")
         save()
     }
 
-    func stopPlayback(reason: String, userInitiated: Bool = true) {
-        guard isPlaying else { return }
-        data.session.savedResumePosition = audio.currentTime
-        audio.pause()
-        let segmentSeconds = playbackSegmentStartedAt.map { Date().timeIntervalSince($0) }
-        playbackSegmentStartedAt = nil
-        foldElapsedPlayTime()
-        isPlaying = false
-        alarmActive = false
-        data.session.lastStopAt = Date()
-        stopTicker()
-
-        // A user hitting stop is the "I noticed the agent finished" signal.
-        // durationSeconds carries this playback segment's length so the
-        // website can compute per-week victory noise from events.
-        var evt = CompletionEvent(source: "manual", eventName: reason, eventType: .playbackStop,
-                                  durationSeconds: segmentSeconds)
-        if userInitiated, let idle = closePostTicketIdle(reason: "user stopped music") {
-            evt.idleCategory = .postTicketIdle
-            evt.idleSeconds = idle
+    func setSoundKind(_ kind: SoundSourceKind, for state: AgentSoundState) {
+        updateSound(for: state) { setting in
+            setting.kind = kind
+            setting.enabled = true
         }
-        recordEvent(evt)
-        Persistence.logEvent("stop", detail: reason)
+        data.session.setMemory(PlaybackMemory(), for: state)
+        if state == displayState { primeForDisplayState() }
         save()
     }
 
-    /// A track played to its end: count the loop, then decide what's next
-    /// based on the sound source and playlist mode.
-    private func trackFinished() {
-        data.session.loopsCompleted += 1
-        data.lifetime.loopsFinished += 1
-        Persistence.logEvent("loop", detail: "loops=\(data.session.loopsCompleted)")
-
-        let next: URL?
-        switch data.config.soundSource {
-        case .localFolderPlaylist:
-            next = nextPlaylistTrack()
-        default:
-            next = audio.loadedURL ?? resolveSoundURL()
+    func setSoundFile(_ url: URL, for state: AgentSoundState) {
+        updateSound(for: state) { setting in
+            setting.kind = .localFile
+            setting.enabled = true
+            setting.filePath = url.path
+            setting.fileLabel = url.lastPathComponent
         }
-        if let next {
-            if next.path != data.session.currentTrackPath, data.config.soundSource == .localFolderPlaylist {
-                setCurrentTrack(next)
-            }
-            try? audio.play(url: next, from: 0, volume: data.config.volume)
-        }
+        data.session.setMemory(PlaybackMemory(), for: state)
+        if state == displayState { primeForDisplayState() }
         save()
     }
 
-    private func setCurrentTrack(_ url: URL) {
-        data.session.currentTrackPath = url.path
-        data.session.savedResumePosition = 0
-        loadArtwork(for: url)
+    func setSoundFolder(_ url: URL, for state: AgentSoundState) {
+        updateSound(for: state) { setting in
+            setting.kind = .localFolderPlaylist
+            setting.enabled = true
+            setting.folderPath = url.path
+            setting.folderLabel = url.lastPathComponent
+        }
+        data.session.setMemory(PlaybackMemory(), for: state)
+        if state == displayState { primeForDisplayState() }
+        save()
     }
 
-    private func foldElapsedPlayTime() {
-        if let started = playbackStartedAt {
-            let elapsed = Date().timeIntervalSince(started)
-            data.session.totalPlaySeconds += elapsed
-            data.lifetime.victoryNoiseSeconds += elapsed
-            playbackStartedAt = nil
+    private func primeForDisplayState() {
+        guard !isPlaying else { return }
+        let state = displayState
+        let memory = data.session.memory(for: state)
+        if let url = Soundboard.resolve(setting: data.config.sound(for: state), memory: memory) {
+            try? audio.prime(url: url)
+            loadMetadata(for: url, setting: data.config.sound(for: state))
         }
+    }
+
+    func completeOnboarding() {
+        data.config.onboardingCompleted = true
+        save()
     }
 
     // MARK: - Settings
@@ -479,6 +754,11 @@ final class AppState: NSObject, ObservableObject {
     func setVolume(_ volume: Double) {
         data.config.volume = min(100, max(0, volume))
         audio.setVolume(data.config.volume)
+        if spotifyActive {
+            // Spotify's own app volume — never the system volume.
+            let v = Int(data.config.volume)
+            DispatchQueue.global(qos: .utility).async { SpotifyDesktop.setVolume(v) }
+        }
         save()
     }
 
@@ -487,27 +767,6 @@ final class AppState: NSObject, ObservableObject {
         save()
     }
 
-    func setPlaybackMode(_ mode: PlaybackMode) {
-        data.config.playbackMode = mode
-        // Mode changes shouldn't leave an alarm ringing.
-        if alarmActive, mode != .permissionAlarm {
-            stopPlayback(reason: "mode changed", userInitiated: false)
-        }
-        Persistence.logEvent("mode", detail: mode.rawValue)
-        save()
-    }
-
-    func setPlaylistMode(_ mode: PlaylistMode) {
-        data.config.playlistMode = mode
-        save()
-    }
-
-    func setNewTrackPerTicket(_ enabled: Bool) {
-        data.config.newTrackPerTicket = enabled
-        save()
-    }
-
-    /// Optional session ritual: "Goal: 5 tickets". Cleared by Reset session.
     func setSessionGoal(_ tickets: Int?) {
         data.session.goalTickets = tickets.flatMap { $0 > 0 ? $0 : nil }
         data.session.goalReachedNotified = false
@@ -524,57 +783,12 @@ final class AppState: NSObject, ObservableObject {
         Persistence.logEvent("goal-reached", detail: "\(goal) tickets")
     }
 
-    func selectSoundSource(_ kind: SoundSourceKind) {
-        guard kind == .builtInPing || kind == .localFile || kind == .localFolderPlaylist else { return }
-        if isPlaying { stopPlayback(reason: "changing sound", userInitiated: false) }
-        data.config.soundSource = kind
-        data.session.savedResumePosition = 0
-        if kind != .localFolderPlaylist { data.session.currentTrackPath = nil }
-        lastError = nil
-        audio.unload()
-        currentArtwork = nil
-        primeCurrentSound()
-        Persistence.logEvent("sound-source", detail: kind.rawValue)
-        save()
-    }
-
-    func selectSong(url: URL) {
-        if isPlaying { stopPlayback(reason: "changing sound", userInitiated: false) }
-        data.config.soundSource = .localFile
-        data.config.selectedSongPath = url.path
-        data.config.selectedSongLabel = url.lastPathComponent
-        data.session.savedResumePosition = 0
-        data.session.currentTrackPath = nil
-        lastError = nil
-        audio.unload()
-        primeCurrentSound()
-        Persistence.logEvent("song-selected", detail: url.lastPathComponent)
-        save()
-    }
-
-    func selectFolder(url: URL) {
-        if isPlaying { stopPlayback(reason: "changing sound", userInitiated: false) }
-        data.config.soundSource = .localFolderPlaylist
-        data.config.folderPath = url.path
-        data.config.folderLabel = url.lastPathComponent
-        data.session.currentTrackPath = nil
-        data.session.savedResumePosition = 0
-        lastError = nil
-        audio.unload()
-        currentArtwork = nil
-        primeCurrentSound()
-        Persistence.logEvent("folder-selected", detail: url.lastPathComponent)
-        save()
-    }
-
-    /// Clears stats and timestamps; keeps sound choice, resume position,
-    /// volume, account, mode, and lifetime totals.
+    /// Clears stats and timestamps; keeps the soundboard, volume, account,
+    /// playback memory, and lifetime totals.
     func resetSession() {
-        let keepPosition = data.session.savedResumePosition
-        let keepTrack = data.session.currentTrackPath
+        let keepMemory = data.session.playbackMemory
         data.session = LoopaSession()
-        data.session.savedResumePosition = keepPosition
-        data.session.currentTrackPath = keepTrack
+        data.session.playbackMemory = keepMemory
         if isPlaying { playbackStartedAt = Date() }
         pendingPermissionWaits = [:]
         postTicketIdleStartedAt = nil
@@ -594,7 +808,6 @@ final class AppState: NSObject, ObservableObject {
 
     // MARK: - Account & sync
 
-    /// Blocking; call off-main. Validates against the server, then persists.
     func signInBlocking(server: String, token: String) -> [String: Any] {
         do {
             let username = try SyncClient.validate(serverURL: server, token: token)
@@ -617,7 +830,6 @@ final class AppState: NSObject, ObservableObject {
         Persistence.logEvent("signout")
     }
 
-    /// Blocking; call off-main (socket queue, CLI, or a background dispatch).
     func syncNowBlocking() -> [String: Any] {
         let snapshot: (AccountInfo?, [CompletionEvent], LoopaLifetime) = DispatchQueue.main.sync {
             var lifetime = self.data.lifetime
@@ -683,16 +895,16 @@ final class AppState: NSObject, ObservableObject {
                 data.session.completionsBySource[source, default: 0] += 1
                 recordEvent(CompletionEvent(source: source, eventName: trigger.event, eventType: .completion, occurredAt: trigger.at))
             default:
-                // Idle timers for signals that fired while Loopa was closed
-                // would be pure fiction — record the event, skip the estimate.
                 recordEvent(CompletionEvent(source: source, eventName: trigger.event, eventType: type, occurredAt: trigger.at))
             }
         }
         data.session.lastTriggerAt = Date()
         Persistence.logEvent("pending-applied", detail: "\(pending.count) trigger(s) arrived while Loopa was closed")
         let completions = pending.filter { EventType.normalize($0.type) == .completion }
-        if !completions.isEmpty, data.config.playbackMode == .completion, !isPlaying, let url = resolveSoundURL() {
-            try? startPlayback(url: url, from: data.session.savedResumePosition)
+        if !completions.isEmpty, data.config.doneSound.enabled, !isPlaying {
+            agentStatus = .done
+            agentSource = EventSource.normalize(completions.last?.source)
+            play(state: .done)
             postTicketIdleStartedAt = Date()
         }
         save()
@@ -703,7 +915,6 @@ final class AppState: NSObject, ObservableObject {
 
     func handleIPC(_ request: [String: Any]) -> [String: Any] {
         let command = request["command"] as? String ?? ""
-        // Blocking network commands stay off the main queue.
         switch command {
         case "sync":
             return syncNowBlocking()
@@ -730,9 +941,16 @@ final class AppState: NSObject, ObservableObject {
         case "stop":
             if isPlaying {
                 stopPlayback(reason: "cli")
-                return ["ok": true, "message": "Stopped. Resume position saved at \(Format.duration(data.session.savedResumePosition))."]
+                return ["ok": true, "message": "Stopped. Resume position saved at \(Format.duration(doneMemory.resumePosition))."]
             }
             return ["ok": true, "message": "Nothing is playing."]
+        case "skip":
+            skip()
+            return ["ok": true, "message": "Skipped to: \(currentSoundTitle)"]
+        case "preview":
+            let state = AgentSoundState(rawValue: request["state"] as? String ?? "") ?? .done
+            previewSound(state)
+            return ["ok": true, "message": "Previewing the \(state.label) sound: \(currentSoundTitle)"]
         case "volume":
             guard let value = request["value"] as? Double else {
                 return ["ok": false, "message": "Missing volume value."]
@@ -740,11 +958,21 @@ final class AppState: NSObject, ObservableObject {
             setVolume(value)
             return ["ok": true, "message": "Volume set to \(Int(data.config.volume))."]
         case "mode":
-            guard let raw = request["mode"] as? String, let mode = PlaybackMode(rawValue: raw) else {
-                return ["ok": false, "message": "Unknown mode. Expected: completion, reverse, permissionAlarm."]
+            // v0.4 compat: modes map onto soundboard toggles.
+            switch request["mode"] as? String {
+            case "completion":
+                updateSound(for: .done) { $0.enabled = true }
+                updateSound(for: .working) { $0.enabled = false }
+                return ["ok": true, "message": "Done sound on, Working sound off. (Modes are now the per-state soundboard.)"]
+            case "reverse":
+                updateSound(for: .working) { $0.enabled = true }
+                return ["ok": true, "message": "Working sound on. (Modes are now the per-state soundboard.)"]
+            case "permissionAlarm":
+                updateSound(for: .paused) { $0.enabled = true }
+                return ["ok": true, "message": "Paused sound on. (Modes are now the per-state soundboard.)"]
+            default:
+                return ["ok": false, "message": "Unknown mode. The soundboard replaced modes — configure Done/Paused/Working sounds instead."]
             }
-            setPlaybackMode(mode)
-            return ["ok": true, "message": "Playback mode: \(mode.label). \(mode.supportNote)"]
         case "goal":
             if let value = request["value"] as? Double, value > 0 {
                 setSessionGoal(Int(value))
@@ -767,9 +995,11 @@ final class AppState: NSObject, ObservableObject {
             "ok": true,
             "running": true,
             "state": stateLabel,
-            "sound": currentSoundLabel,
-            "soundSource": data.config.soundSource.rawValue,
-            "playbackMode": data.config.playbackMode.rawValue,
+            "agentState": agentStatus.rawValue,
+            "sound": currentSoundTitle,
+            "doneSound": Soundboard.summary(for: data.config.doneSound),
+            "pausedSound": Soundboard.summary(for: data.config.pausedSound),
+            "workingSound": Soundboard.summary(for: data.config.workingSound),
             "tickets": data.session.ticketsCompleted,
             "loops": data.session.loopsCompleted,
             "playSeconds": displayedPlaySeconds,
@@ -777,7 +1007,7 @@ final class AppState: NSObject, ObservableObject {
             "postTicketIdleSeconds": displayedPostTicketIdle,
             "permissionPrompts": data.session.permissionPrompts,
             "volume": data.config.volume,
-            "resumePosition": data.session.savedResumePosition,
+            "resumePosition": doneMemory.resumePosition,
             "sessionStartedAt": ISO8601DateFormatter().string(from: data.session.sessionStartedAt),
             "bySource": data.session.completionsBySource,
             "unsynced": unsyncedEventCount,
@@ -799,13 +1029,12 @@ final class AppState: NSObject, ObservableObject {
     // MARK: - Lifecycle
 
     func prepareForTermination() {
-        // Close open idle windows honestly rather than losing them.
         for source in Array(pendingPermissionWaits.keys) {
             endPermissionWait(source: source)
         }
         closePostTicketIdle(reason: "app quit")
         if isPlaying {
-            data.session.savedResumePosition = audio.currentTime
+            saveActiveMemory()
             foldElapsedPlayTime()
             data.session.lastStopAt = Date()
         }
@@ -820,6 +1049,7 @@ final class AppState: NSObject, ObservableObject {
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()
+            if self.spotifyActive { self.pollSpotify() }
             self.ticksSinceSave += 1
             if self.ticksSinceSave >= 30 {
                 self.ticksSinceSave = 0
@@ -838,7 +1068,7 @@ final class AppState: NSObject, ObservableObject {
         guard playbackStartedAt != nil else { return }
         foldElapsedPlayTime()
         playbackStartedAt = Date()
-        data.session.savedResumePosition = audio.currentTime
+        saveActiveMemory()
         save()
     }
 

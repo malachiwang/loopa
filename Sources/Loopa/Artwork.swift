@@ -1,20 +1,34 @@
 import AppKit
 import AVFoundation
 
-/// Reads embedded album artwork from local audio files (ID3/MP4 metadata).
-/// Files without artwork are normal, not an error — callers fall back to the
-/// built-in placeholder cover.
+/// Track metadata read from local audio files: embedded artwork, title, and
+/// artist. Files without metadata are normal, not an error — callers fall
+/// back to the filename and the built-in placeholder cover.
+struct TrackMetadata: Sendable {
+    var artworkData: Data?
+    var title: String?
+    var artist: String?
+}
+
 enum Artwork {
-    /// Returns raw image bytes (Sendable); callers build the NSImage on main.
-    static func loadData(from url: URL) async -> Data? {
+    static func loadMetadata(from url: URL) async -> TrackMetadata {
+        var result = TrackMetadata()
         let asset = AVURLAsset(url: url)
-        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
-        let items = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork)
-        for item in items {
+        guard let metadata = try? await asset.load(.commonMetadata) else { return result }
+
+        let artworks = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork)
+        for item in artworks {
             if let data = try? await item.load(.dataValue), NSImage(data: data) != nil {
-                return data
+                result.artworkData = data
+                break
             }
         }
-        return nil
+        if let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle).first {
+            result.title = try? await item.load(.stringValue)
+        }
+        if let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtist).first {
+            result.artist = try? await item.load(.stringValue)
+        }
+        return result
     }
 }

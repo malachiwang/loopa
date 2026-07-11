@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { userByToken, userByUsername } from "../../../../lib/db";
+import { userByEmail, userByToken, userByUsername } from "../../../../lib/db";
 import { SESSION_COOKIE, verifyPassword } from "../../../../lib/auth";
 
 // Sign in with username + password, or (for pre-v0.4 dev accounts that have
@@ -19,7 +19,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "That access token doesn't match any account" }, { status: 401 });
     }
   } else {
-    const candidate = userByUsername((body.username ?? "").trim());
+    const handle = (body.username ?? "").trim();
+    const candidate = userByUsername(handle) ?? userByEmail(handle);
     if (!candidate) {
       return NextResponse.json({ error: "No account with that username" }, { status: 401 });
     }

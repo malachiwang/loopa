@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { formatNoise, friendsOf, pendingRequestsFor, profileStats, weeklyStats, type ProfileStats } from "../../lib/db";
 import { computeArchetype } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
+import { Avatar } from "../../components/avatar";
 import { AddFriendForm, RespondButtons } from "./friend-actions";
 
 export const dynamic = "force-dynamic";
@@ -71,7 +72,10 @@ export default async function FriendsPage() {
               .map((f) => (
                 <tr key={f.username}>
                   <td>
-                    <Link href={`/profile/${f.username}`}>@{f.username}</Link>
+                    <span className="user-cell">
+                      <Avatar user={f} size={24} />
+                      <Link href={`/profile/${f.username}`}>@{f.username}</Link>
+                    </span>
                   </td>
                   <td className="muted">{computeArchetype(f).name}</td>
                   <td className="num">{f.tickets_completed}</td>

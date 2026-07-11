@@ -1,13 +1,26 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { currentUser } from "../../lib/auth";
-import { LogoutButton, PasswordForm, PersonalityForm, ProfileForm, TokenPanel } from "./settings-forms";
+import { Avatar } from "../../components/avatar";
+import { AvatarForm, LogoutButton, PasswordForm, PersonalityForm, ProfileForm, TokenPanel } from "./settings-forms";
 
 export const dynamic = "force-dynamic";
+
+/// The app-connect command must point at THIS deployment: env override first,
+/// then the request origin. localhost only ever appears because you're on it.
+async function serverUrl(): Promise<string> {
+  if (process.env.NEXT_PUBLIC_APP_URL) return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, "");
+  const h = await headers();
+  const proto = h.get("x-forwarded-proto") ?? "http";
+  const host = h.get("host") ?? "localhost:3000";
+  return `${proto}://${host}`;
+}
 
 export default async function SettingsPage() {
   const user = await currentUser();
   if (!user) redirect("/login");
+  const origin = await serverUrl();
 
   return (
     <>
@@ -16,22 +29,29 @@ export default async function SettingsPage() {
         Signed in as <Link href={`/profile/${user.username}`}>@{user.username}</Link>
       </p>
 
-      <h2>Account</h2>
+      <h2>Profile</h2>
       <div className="panel">
+        <div className="row" style={{ alignItems: "flex-start" }}>
+          <Avatar user={user} size={64} />
+          <div style={{ flex: 1 }}>
+            <AvatarForm hasAvatar={user.avatar_ext != null} />
+          </div>
+        </div>
+        <hr />
         <ProfileForm
           initialDisplayName={user.display_name ?? ""}
           initialBio={user.bio ?? ""}
           initialVisibility={user.visibility}
         />
-        <hr />
+      </div>
+
+      <h2>Account</h2>
+      <div className="panel">
         <PasswordForm hasPassword={user.password_hash != null} />
       </div>
 
-      <h2>Personality &amp; privacy</h2>
+      <h2>Privacy</h2>
       <div className="panel">
-        <p className="muted small" style={{ marginTop: 0 }}>
-          Loopa ratings are for jokes, not performance reviews. Choose what the rest of the internet gets to laugh at.
-        </p>
         <PersonalityForm
           initial={{
             show_ratings: user.show_ratings === 1,
@@ -42,46 +62,37 @@ export default async function SettingsPage() {
             on_chaos_boards: user.on_chaos_boards === 1,
           }}
         />
+        <p className="faint small" style={{ marginBottom: 0 }}>
+          Profile visibility (in Profile above) is the outer gate. Ratings are for jokes, not performance reviews —{" "}
+          <Link href="/privacy">full privacy policy</Link>.
+        </p>
+      </div>
+
+      <h2 id="connect">Connected app</h2>
+      <div className="panel">
+        <TokenPanel token={user.token} serverUrl={origin} />
+      </div>
+
+      <h2>Developer / Advanced</h2>
+      <div className="panel">
+        <details>
+          <summary className="muted small" style={{ cursor: "pointer" }}>
+            Where things live and how to reset them
+          </summary>
+          <div className="muted small" style={{ marginTop: "0.6rem" }}>
+            <p style={{ marginTop: 0 }}>
+              Playback, sounds, and agent hooks are controlled in the Mac widget (open Loopa from the menu bar) —
+              the website deliberately can&apos;t change what plays on your machine. Music providers (Apple Music,
+              Spotify — later) connect in the app and are never a sign-in method.
+            </p>
+            <p>
+              Local data lives in <code>~/Library/Application Support/Loopa/</code> (state.json, events.json).
+              Reset the session from the widget footer; clear queued sync events by deleting events.json while the
+              app is closed. Account deletion isn&apos;t self-serve yet — see the privacy policy.
+            </p>
+          </div>
+        </details>
         <hr />
-        <p className="muted small" style={{ margin: 0 }}>
-          Profile visibility (in Account above) is the outer gate: <strong>private</strong> hides everything from
-          everyone; <strong>friends</strong> limits stats to accepted friends; the toggles here fine-tune what shows
-          when someone can see you at all. Project aliases remain opt-in and default to nothing.
-        </p>
-      </div>
-
-      <h2>Connect the Mac app</h2>
-      <div className="panel">
-        <TokenPanel token={user.token} />
-      </div>
-
-      <h2>Sound &amp; playback</h2>
-      <div className="panel">
-        <p className="muted small" style={{ marginTop: 0, marginBottom: 0 }}>
-          Sound is configured locally in the Mac app&apos;s popover — source (built-in ping, local file, folder
-          playlist), shuffle/repeat, volume, playback mode, and session goals. The website deliberately can&apos;t
-          change what plays on your machine. Music providers (Apple Music later, Spotify further) connect in the
-          app and are never a sign-in method.
-        </p>
-      </div>
-
-      <h2>Agent hooks</h2>
-      <div className="panel">
-        <p className="muted small" style={{ marginTop: 0, marginBottom: 0 }}>
-          Hooks for Claude Code, Codex, Gemini CLI, and Grok are installed and tested from the Mac app (popover →
-          Coding tools), or via <code>loopa install-hook</code> / <code>loopa test-hook</code>. Their live status is
-          detected on your machine, so it lives there.
-        </p>
-      </div>
-
-      <h2>Advanced</h2>
-      <div className="panel">
-        <p className="muted small" style={{ marginTop: 0 }}>
-          Local data export: everything the app knows is already yours, in{" "}
-          <code>~/Library/Application Support/Loopa/</code> (state.json, events.json). Reset the local session from
-          the popover; clear queued sync events by deleting events.json while the app is closed. Account/data
-          deletion isn&apos;t self-serve yet — see the <Link href="/privacy">privacy policy</Link>.
-        </p>
         <LogoutButton />
       </div>
     </>

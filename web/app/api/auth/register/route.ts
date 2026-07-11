@@ -3,7 +3,7 @@ import { createUser, evaluateBadges } from "../../../../lib/db";
 import { hashPassword, SESSION_COOKIE, USERNAME_PATTERN } from "../../../../lib/auth";
 
 export async function POST(req: Request) {
-  let body: { username?: string; display_name?: string; bio?: string; password?: string };
+  let body: { username?: string; display_name?: string; bio?: string; password?: string; email?: string };
   try {
     body = await req.json();
   } catch {
@@ -20,10 +20,14 @@ export async function POST(req: Request) {
   }
   const displayName = (body.display_name ?? "").trim().slice(0, 48) || null;
   const bio = (body.bio ?? "").trim().slice(0, 280) || null;
+  const email = (body.email ?? "").trim().toLowerCase().slice(0, 120) || null;
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return NextResponse.json({ error: "That doesn't look like an email" }, { status: 400 });
+  }
 
-  const user = createUser(username, displayName, bio, hashPassword(password));
+  const user = createUser(username, displayName, bio, hashPassword(password), email);
   if (!user) {
-    return NextResponse.json({ error: "That username is taken" }, { status: 409 });
+    return NextResponse.json({ error: "That username (or email) is already taken" }, { status: 409 });
   }
   evaluateBadges(user); // no-op with zero events, but keeps the path uniform
 

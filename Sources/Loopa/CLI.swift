@@ -5,7 +5,7 @@ import Foundation
 /// app over the local socket and fall back to on-disk state when it's closed.
 enum CLI {
     static let knownCommands: Set<String> = [
-        "trigger", "stop", "status", "volume", "mode", "goal",
+        "trigger", "stop", "skip", "status", "volume", "mode", "goal", "test-sound",
         "install-hook", "uninstall-hook", "copy-hook", "test-hook",
         "signin", "signout", "sync",
         "help", "--help", "-h", "version", "--version",
@@ -17,12 +17,16 @@ enum CLI {
             printHelp()
             exit(0)
         case "version", "--version":
-            print("loopa 0.4.0")
+            print("loopa 0.7.0")
             exit(0)
         case "trigger":
             trigger(Array(args.dropFirst()))
         case "stop":
             stop()
+        case "skip":
+            skip()
+        case "test-sound":
+            testSound(Array(args.dropFirst()))
         case "status":
             status()
         case "volume":
@@ -64,10 +68,13 @@ enum CLI {
                                                Default event: Stop. Default source: claude for
                                                event Stop (matches v0.1 hooks), otherwise manual.
           loopa stop                           Stop playback (saves the resume position)
-          loopa status                         Session stats, idle stats, source breakdown, hook + sync status
+          loopa skip                           Next playlist track
+          loopa test-sound <done|paused|working>
+                                               Preview a soundboard sound (no stats recorded)
+          loopa status                         Soundboard, stats, source breakdown, hook + sync status
           loopa volume <0-100>                 Set playback volume
           loopa mode <completion|reverse|permissionAlarm>
-                                               Set the playback mode
+                                               Legacy: maps onto the Done/Paused/Working soundboard
           loopa goal <n|off>                   Set a session ticket goal (a ritual, not a manager)
           loopa install-hook [--tool claude|codex]
                                                Install the hook (backs up config first)
@@ -109,6 +116,27 @@ enum CLI {
         exit(0)
     }
 
+    private static func skip() -> Never {
+        if let reply = LoopaIPC.send(["command": "skip"]) {
+            print(reply["message"] as? String ?? "Skipped.")
+        } else {
+            print("Loopa isn't running, so there's nothing to skip.")
+        }
+        exit(0)
+    }
+
+    private static func testSound(_ rest: [String]) -> Never {
+        guard let raw = rest.first, let state = AgentSoundState(rawValue: raw.lowercased()) else {
+            fail("Usage: loopa test-sound <done|paused|working>", code: 64)
+        }
+        if let reply = LoopaIPC.send(["command": "preview", "state": state.rawValue]) {
+            print(reply["message"] as? String ?? "Previewing.")
+        } else {
+            print("Loopa isn't running — open it to preview sounds.")
+        }
+        exit(0)
+    }
+
     private static func goal(_ rest: [String]) -> Never {
         guard let raw = rest.first, raw == "off" || Int(raw) != nil else {
             fail("Usage: loopa goal <n|off>", code: 64)
@@ -126,18 +154,28 @@ enum CLI {
         exit(0)
     }
 
+    /// Legacy v0.4 command: maps modes onto the per-state soundboard.
     private static func mode(_ rest: [String]) -> Never {
-        guard let raw = rest.first, let mode = PlaybackMode(rawValue: raw) else {
-            fail("Usage: loopa mode <completion|reverse|permissionAlarm>", code: 64)
+        let valid = ["completion", "reverse", "permissionAlarm"]
+        guard let raw = rest.first, valid.contains(raw) else {
+            fail("Usage: loopa mode <completion|reverse|permissionAlarm>\n(Modes are now the Done/Paused/Working soundboard in the widget.)", code: 64)
         }
-        if let reply = LoopaIPC.send(["command": "mode", "mode": mode.rawValue]) {
+        if let reply = LoopaIPC.send(["command": "mode", "mode": raw]) {
             print(reply["message"] as? String ?? "Mode set.")
             exit(0)
         }
         var data = Persistence.loadData()
-        data.config.playbackMode = mode
+        switch raw {
+        case "reverse":
+            data.config.workingSound.enabled = true
+        case "permissionAlarm":
+            data.config.pausedSound.enabled = true
+        default:
+            data.config.doneSound.enabled = true
+            data.config.workingSound.enabled = false
+        }
         Persistence.save(data)
-        print("Loopa isn't running — playback mode saved (\(mode.label)); it will apply next launch.")
+        print("Loopa isn't running — soundboard updated; it will apply next launch.")
         exit(0)
     }
 
@@ -296,17 +334,13 @@ enum CLI {
             exit(0)
         }
         let data = Persistence.loadData()
-        let soundLabel: String
-        switch data.config.soundSource {
-        case .builtInPing: soundLabel = SoundLibrary.pingLabel
-        case .localFile: soundLabel = data.config.selectedSongLabel ?? "No file chosen"
-        default: soundLabel = "Unavailable"
-        }
+        let doneMemory = data.session.memory(for: .done)
         var payload: [String: Any] = [
             "state": "Stopped",
-            "sound": soundLabel,
-            "soundSource": data.config.soundSource.rawValue,
-            "playbackMode": data.config.playbackMode.rawValue,
+            "sound": Soundboard.title(for: data.config.doneSound, memory: doneMemory),
+            "doneSound": Soundboard.summary(for: data.config.doneSound),
+            "pausedSound": Soundboard.summary(for: data.config.pausedSound),
+            "workingSound": Soundboard.summary(for: data.config.workingSound),
             "tickets": data.session.ticketsCompleted,
             "loops": data.session.loopsCompleted,
             "playSeconds": data.session.totalPlaySeconds,
@@ -314,7 +348,7 @@ enum CLI {
             "postTicketIdleSeconds": data.session.postTicketIdleSeconds,
             "permissionPrompts": data.session.permissionPrompts,
             "volume": data.config.volume,
-            "resumePosition": data.session.savedResumePosition,
+            "resumePosition": doneMemory.resumePosition,
             "sessionStartedAt": ISO8601DateFormatter().string(from: data.session.sessionStartedAt),
             "bySource": data.session.completionsBySource,
             "unsynced": Persistence.loadEvents().filter { $0.syncedAt == nil }.count,
@@ -339,11 +373,13 @@ enum CLI {
         print("Loopa — reverse Strava for engineers")
         print("App running:       \(running ? "yes" : "no (stats read from disk)")")
         print("State:             \(p["state"] as? String ?? "?")")
-        let sourceName = (p["soundSource"] as? String) == SoundSourceKind.localFile.rawValue ? "local file" : "built-in"
-        print("Current sound:     \(p["sound"] as? String ?? "?") (\(sourceName))")
-        if let mode = p["playbackMode"] as? String, let parsed = PlaybackMode(rawValue: mode) {
-            print("Playback mode:     \(parsed.label)")
+        if let agent = p["agentState"] as? String, agent != "Unknown" {
+            print("Agent:             \(agent)")
         }
+        print("Current sound:     \(p["sound"] as? String ?? "?")")
+        print("Done sound:        \(p["doneSound"] as? String ?? "?")")
+        print("Paused sound:      \(p["pausedSound"] as? String ?? "?")")
+        print("Working sound:     \(p["workingSound"] as? String ?? "?")")
         if let goal = p["goalTickets"] as? Int {
             print("Session goal:      \(p["tickets"] as? Int ?? 0)/\(goal) tickets")
         }

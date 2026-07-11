@@ -17,6 +17,8 @@ export interface User {
   display_name: string | null;
   bio: string | null;
   visibility: string; // public | friends | private
+  avatar_ext: string | null; // uploaded avatar extension; null = deterministic default
+  email: string | null; // optional sign-in alias; never shown publicly
   token: string;
   password_hash: string | null; // null for pre-v0.4 dev accounts (token sign-in)
   plan: string; // future plan flag; everyone is 'full' today and nothing checks it
@@ -47,6 +49,7 @@ export interface ProfileStats {
   user_id: number;
   username: string;
   display_name: string | null;
+  avatar_ext: string | null;
   bio: string | null;
   visibility: string;
   created_at: string;
@@ -134,6 +137,16 @@ export function db(): DatabaseSync {
   // v0.3 migrations (no-ops on fresh databases).
   ensureColumn(handle, "users", "bio", "bio TEXT");
   ensureColumn(handle, "users", "visibility", "visibility TEXT NOT NULL DEFAULT 'public'");
+  // v0.5: avatar + query indexes for leaderboard/profile/activity paths.
+  ensureColumn(handle, "users", "avatar_ext", "avatar_ext TEXT");
+  // v0.6: optional email (sign-in alias; never required, never public).
+  ensureColumn(handle, "users", "email", "email TEXT");
+  handle.exec(`
+    CREATE INDEX IF NOT EXISTS idx_events_user_type ON events(user_id, event_type, occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_badges_user ON badges(user_id, awarded_at);
+    CREATE INDEX IF NOT EXISTS idx_friendships_recipient ON friendships(recipient_id, status);
+    CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status);
+  `);
   // v0.4 migrations: auth + personality/privacy flags.
   ensureColumn(handle, "users", "password_hash", "password_hash TEXT");
   ensureColumn(handle, "users", "plan", "plan TEXT NOT NULL DEFAULT 'full'");
@@ -164,14 +177,26 @@ function ensureColumn(handle: DatabaseSync, table: string, column: string, ddl: 
 
 // MARK: users
 
-export function createUser(username: string, displayName: string | null, bio: string | null, passwordHash: string): User | null {
+export function createUser(
+  username: string,
+  displayName: string | null,
+  bio: string | null,
+  passwordHash: string,
+  email: string | null = null
+): User | null {
   if (userByUsername(username)) return null;
+  if (email && userByEmail(email)) return null;
   const token = crypto.randomBytes(24).toString("hex");
   const now = new Date().toISOString();
   db()
-    .prepare("INSERT INTO users (username, display_name, bio, token, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(username, displayName, bio, token, passwordHash, now);
+    .prepare("INSERT INTO users (username, display_name, bio, token, password_hash, email, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(username, displayName, bio, token, passwordHash, email, now);
   return userByUsername(username);
+}
+
+export function userByEmail(email: string): User | null {
+  if (!email) return null;
+  return (db().prepare("SELECT * FROM users WHERE email = ?").get(email.toLowerCase()) as unknown as User | undefined) ?? null;
 }
 
 export function setPasswordHash(userId: number, passwordHash: string) {
@@ -423,6 +448,7 @@ export function profileStats(user: User): ProfileStats {
     user_id: user.id,
     username: user.username,
     display_name: user.display_name,
+    avatar_ext: user.avatar_ext,
     bio: user.bio,
     visibility: user.visibility,
     created_at: user.created_at,
@@ -604,6 +630,78 @@ export function todayStats(userId: number): { tickets: number; permission_idle: 
   return { tickets, permission_idle: permissionIdle, post_ticket_idle: postTicketIdle, prompts, top_tool: topTool };
 }
 
+// MARK: bulk stats (leaderboards) — one query per aggregate, not per user
+
+/// Computes ProfileStats for many users without the per-user query storm:
+/// each aggregate is a single GROUP BY over the indexed events table. Streaks
+/// remain per-user (bounded, index-backed) — the one documented exception.
+export function profileStatsBulk(users: User[]): Map<number, ProfileStats> {
+  const ids = new Set(users.map((u) => u.id));
+  const ticketRows = db()
+    .prepare("SELECT user_id, COUNT(*) AS n FROM events WHERE event_type = 'completion' GROUP BY user_id")
+    .all() as unknown as { user_id: number; n: number }[];
+  const nightRows = db()
+    .prepare(
+      "SELECT user_id, COUNT(*) AS n FROM events WHERE event_type = 'completion' AND CAST(substr(occurred_at, 12, 2) AS INTEGER) BETWEEN 6 AND 11 GROUP BY user_id"
+    )
+    .all() as unknown as { user_id: number; n: number }[];
+  const sourceRows = db()
+    .prepare("SELECT user_id, source, COUNT(*) AS n FROM events WHERE event_type = 'completion' GROUP BY user_id, source")
+    .all() as unknown as { user_id: number; source: string; n: number }[];
+  const badgeRows = db()
+    .prepare("SELECT user_id, COUNT(*) AS n FROM badges GROUP BY user_id")
+    .all() as unknown as { user_id: number; n: number }[];
+  const statRows = db().prepare("SELECT * FROM user_stats").all() as unknown as {
+    user_id: number; victory_noise_seconds: number; loops_finished: number;
+    permission_idle_seconds: number; post_ticket_idle_seconds: number; permission_prompts: number;
+  }[];
+
+  const tickets = new Map(ticketRows.map((r) => [r.user_id, Number(r.n)]));
+  const nights = new Map(nightRows.map((r) => [r.user_id, Number(r.n)]));
+  const badges = new Map(badgeRows.map((r) => [r.user_id, Number(r.n)]));
+  const stats = new Map(statRows.map((r) => [r.user_id, r]));
+  const sources = new Map<number, Record<string, number>>();
+  for (const r of sourceRows) {
+    if (!ids.has(r.user_id)) continue;
+    const entry = sources.get(r.user_id) ?? {};
+    entry[r.source] = Number(r.n);
+    sources.set(r.user_id, entry);
+  }
+
+  const result = new Map<number, ProfileStats>();
+  for (const user of users) {
+    const s = stats.get(user.id);
+    const counts = sources.get(user.id) ?? {};
+    const favorite = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+    const prompts = Number(s?.permission_prompts ?? 0);
+    const permissionIdle = Number(s?.permission_idle_seconds ?? 0);
+    result.set(user.id, {
+      user_id: user.id,
+      username: user.username,
+      display_name: user.display_name,
+      avatar_ext: user.avatar_ext,
+      bio: user.bio,
+      visibility: user.visibility,
+      created_at: user.created_at,
+      tickets_completed: tickets.get(user.id) ?? 0,
+      victory_noise_seconds: Number(s?.victory_noise_seconds ?? 0),
+      loops_finished: Number(s?.loops_finished ?? 0),
+      permission_idle_seconds: permissionIdle,
+      post_ticket_idle_seconds: Number(s?.post_ticket_idle_seconds ?? 0),
+      permission_prompts: prompts,
+      avg_permission_response_seconds: prompts > 0 ? permissionIdle / prompts : null,
+      current_streak_days: streakDays(user.id),
+      last_active_at: user.last_active_at,
+      favorite_tool: favorite,
+      top_model: null, // omitted on boards (no model data syncs yet); profiles compute it
+      source_counts: counts,
+      night_completions: nights.get(user.id) ?? 0,
+      badge_count: badges.get(user.id) ?? 0,
+    });
+  }
+  return result;
+}
+
 // MARK: leaderboards
 
 export type BoardKey =
@@ -658,24 +756,49 @@ export function weeklyChaosScore(userId: number): number {
   return w.noise_seconds + w.permission_idle + w.post_ticket_idle;
 }
 
-export function leaderboard(board: BoardKey, viewer: User | null): ProfileStats[] {
+export const BOARD_PAGE_SIZE = 25;
+
+export interface BoardPage {
+  rows: ProfileStats[];
+  page: number;
+  totalPages: number;
+  totalRows: number;
+}
+
+export function leaderboard(board: BoardKey, viewer: User | null, page = 1): BoardPage {
+  const rows = boardRows(board, viewer);
+  const totalRows = rows.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / BOARD_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  return {
+    rows: rows.slice((safePage - 1) * BOARD_PAGE_SIZE, safePage * BOARD_PAGE_SIZE),
+    page: safePage,
+    totalPages,
+    totalRows,
+  };
+}
+
+/// Full ordered board. Ranking needs every eligible user's aggregates, but
+/// they come from bulk GROUP BY queries (profileStatsBulk), not per-user
+/// query storms, and pages render only a slice. Deferred optimization
+/// (documented in the README): materialized per-user aggregates to make this
+/// a single ORDER BY ... LIMIT query.
+function boardRows(board: BoardKey, viewer: User | null): ProfileStats[] {
   let users = db().prepare("SELECT * FROM users").all() as unknown as User[];
   if (board === "friends") {
     if (!viewer) return [];
     const ids = new Set([viewer.id, ...friendsOf(viewer.id).map((f) => f.id)]);
     users = users.filter((u) => ids.has(u.id));
   } else {
-    // Public boards show public profiles (and the viewer, who always sees
-    // themself) — but only users who opted into leaderboards at all.
     users = users.filter((u) => u.visibility === "public" || (viewer && u.id === viewer.id));
     users = users.filter((u) => u.on_leaderboards === 1);
   }
-  // Per-category opt-outs.
   if (CHAOS_BOARDS.has(board)) users = users.filter((u) => u.on_chaos_boards === 1);
   if (board === "level" || board === "chaos") users = users.filter((u) => u.show_ratings === 1);
   if (board === "badges") users = users.filter((u) => u.show_badges === 1);
 
-  let rows = users.map(profileStats);
+  const bulk = profileStatsBulk(users);
+  let rows = users.map((u) => bulk.get(u.id)!);
 
   const byTickets = (a: ProfileStats, b: ProfileStats) =>
     b.tickets_completed - a.tickets_completed || b.current_streak_days - a.current_streak_days || a.username.localeCompare(b.username);
@@ -727,8 +850,7 @@ export function leaderboard(board: BoardKey, viewer: User | null): ProfileStats[
 }
 
 export function rankOf(username: string): number | null {
-  const rows = leaderboard("tickets", null);
-  const i = rows.findIndex((r) => r.username === username);
+  const i = boardRows("tickets", null).findIndex((r) => r.username === username);
   return i >= 0 ? i + 1 : null;
 }
 

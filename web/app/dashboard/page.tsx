@@ -34,6 +34,8 @@ export default async function DashboardPage() {
       <p className="muted small">
         @{user.username} · <Link href={`/profile/${user.username}`}>public profile</Link>
         {rank ? ` · rank #${rank} by tickets` : ""} · <Link href="/recap">weekly recap</Link>
+        {" · "}
+        <span className="faint">playback and sounds live in the Mac widget</span>
       </p>
 
       <h2>Today</h2>

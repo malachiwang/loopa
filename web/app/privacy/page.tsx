@@ -43,6 +43,16 @@ export default function PrivacyPage() {
         </ol>
       </div>
 
+      <h2>Profile pictures</h2>
+      <p className="muted small" style={{ maxWidth: 640 }}>
+        Avatars are optional uploads (PNG/JPEG/WebP, 2 MB max, type-checked — no arbitrary files) and are shown
+        wherever your profile is visible. Without one you get a generated album-cover default derived from your
+        username. In this dev deployment uploads live on the server&apos;s disk; embedded image metadata (EXIF) is
+        not currently stripped, so crop before uploading if that matters to you. Remove your avatar anytime in
+        settings. Identity sign-in (Google/Apple/GitHub) is planned but not active; music providers (Apple Music,
+        Spotify — later) are never identity providers and never see your account credentials.
+      </p>
+
       <h2>Profiles, badges, ratings, archetypes</h2>
       <p className="muted small" style={{ maxWidth: 640 }}>
         Your profile may show your username, display name, bio, public stats, badges, an engineer rating, and an
