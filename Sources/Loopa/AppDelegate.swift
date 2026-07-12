@@ -4,7 +4,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private var panel: WidgetPanel!
+    private let popover = NSPopover()
     private var appState: AppState!
     private let server = SocketServer()
     private var cancellables = Set<AnyCancellable>()
@@ -16,12 +16,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.image = Self.icon(playing: appState.isPlaying)
-            button.action = #selector(togglePanel)
+            button.action = #selector(togglePopover)
             button.target = self
             button.toolTip = "Loopa — reverse Strava for engineers"
         }
 
-        panel = WidgetPanel(rootView: AnyView(PopoverView().environmentObject(appState!)))
+        let hostingController = NSHostingController(
+            rootView: PopoverView().environmentObject(appState!)
+        )
+        hostingController.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hostingController
+        popover.behavior = .transient
+        popover.animates = false
 
         appState.$isPlaying
             .receive(on: DispatchQueue.main)
@@ -41,8 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // First run: open the widget so onboarding is the first thing seen.
         if appState.data.config.onboardingCompleted == false {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                guard let self, !self.panel.isPresented else { return }
-                self.togglePanel()
+                guard let self, !self.popover.isShown else { return }
+                self.showPopover()
             }
         }
     }
@@ -59,12 +65,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
-    @objc private func togglePanel() {
+    private func showPopover() {
         guard let button = statusItem.button else { return }
-        if panel.isPresented {
-            panel.dismiss()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    /// Native NSPopover owns transient/outside-click dismissal. The status
+    /// item action only performs the standard shown/hidden toggle.
+    @objc private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(statusItem.button)
         } else {
-            panel.present(relativeTo: button)
+            showPopover()
         }
     }
 }

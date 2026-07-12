@@ -1,13 +1,48 @@
 :root {
-  --bg: #09090b;
-  --panel: #121216;
-  --panel-hover: #1a1a20;
-  --border: #24242c;
-  --text: #ececf1;
-  --muted: #8b909c;
-  --faint: #5c6270;
-  --accent: #1fd66b;
-  --danger: #e5636f;
+  /* Loopa design-system tokens. Legacy aliases below keep existing screens
+     compatible while new components can use the canonical vocabulary. */
+  --color-bg: #09090b;
+  --color-surface-0: #0a0a0c;
+  --color-surface-1: #121216;
+  --color-surface-2: #1a1a20;
+  --color-surface-3: #202028;
+  --color-border: #24242c;
+  --color-border-strong: #34343e;
+  --color-text: #ececf1;
+  --color-muted: #8b909c;
+  --color-faint: #5c6270;
+  --color-accent: #1fd66b;
+  --color-accent-strong: #57e394;
+  --color-accent-dim: #10261a;
+  --color-accent-ink: #06180f;
+  --color-paused: #d15347;
+  --color-working: #4781d1;
+  --color-idle: #6b7078;
+  --color-danger: #e5636f;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-cover: 0 8px 20px rgba(0, 0, 0, 0.4);
+  --shadow-widget: 0 8px 30px rgba(0, 0, 0, 0.35);
+  --motion-duration-fast: 0.15s;
+  --motion-duration-med: 0.35s;
+  --motion-duration-slow: 0.9s;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --bg: var(--color-bg);
+  --panel: var(--color-surface-1);
+  --panel-hover: var(--color-surface-2);
+  --border: var(--color-border);
+  --text: var(--color-text);
+  --muted: var(--color-muted);
+  --faint: var(--color-faint);
+  --accent: var(--color-accent);
+  --danger: var(--color-danger);
   /* Layer tokens: decorative < content < nav < dropdowns/popovers < modal < toast */
   --z-decor: 0;
   --z-content: 1;
@@ -26,7 +61,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
 }
@@ -282,9 +317,10 @@ a:hover {
 .panel {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.9rem 1.05rem;
+  border-radius: var(--radius-lg);
+  padding: 1.1rem 1.25rem;
   margin: 0.6rem 0;
+  box-shadow: var(--shadow-1);
 }
 
 .kpis {
@@ -387,10 +423,11 @@ ul.feed li .day {
 .pill {
   display: inline-block;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0.1rem 0.6rem;
   font-size: 0.72rem;
   color: var(--muted);
+  font-family: var(--font-mono);
 }
 
 .pill.active {
@@ -412,9 +449,11 @@ ul.feed li .day {
 /* ---- forms ---- */
 
 input[type="text"],
+input[type="email"],
+input[type="password"],
 textarea,
 select {
-  background: var(--bg);
+  background: var(--color-surface-0);
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--text);
@@ -440,22 +479,32 @@ label {
 }
 
 button {
-  background: var(--text);
-  color: var(--bg);
+  background: var(--accent);
+  color: var(--color-accent-ink);
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   padding: 0.45rem 0.95rem;
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease), transform var(--motion-duration-fast) var(--motion-ease);
 }
 
 button:hover {
   opacity: 0.9;
 }
 
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 button.secondary {
-  background: transparent;
+  background: var(--color-surface-2);
   color: var(--text);
   border: 1px solid var(--border);
 }
@@ -494,9 +543,9 @@ pre {
 
 .cta {
   display: inline-block;
-  background: var(--text);
-  color: var(--bg);
-  border-radius: 6px;
+  background: var(--accent);
+  color: var(--color-accent-ink);
+  border-radius: var(--radius-pill);
   padding: 0.5rem 1.1rem;
   font-weight: 600;
   font-size: 0.9rem;
@@ -558,9 +607,31 @@ hr {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 0.9rem 1rem;
+  padding: 1.1rem;
   max-width: 360px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-widget);
+}
+
+.demo-cover {
+  width: 100%;
+  aspect-ratio: 1;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-cover);
+}
+
+.demo-metadata {
+  margin: 0.8rem 0 0.65rem;
+  text-align: center;
+}
+
+.demo-play {
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1rem;
 }
 
 .demo-scrubber {
@@ -575,6 +646,14 @@ hr {
   height: 100%;
   border-radius: 999px;
   transition: width 0.9s linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-fast: 0.001s;
+    --motion-duration-med: 0.001s;
+    --motion-duration-slow: 0.001s;
+  }
 }
 
 /* ---- user rows (avatar + name) ---- */

@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Stable disclosure primitive for the widget. Intrinsic SwiftUI height and
 /// AppKit window resizing do not animate in lockstep reliably, so expansion is
-/// intentionally instant. WidgetPanel keeps the top edge pinned while the
-/// content grows downward.
+/// intentionally instant. NSPopover follows the hosting controller's updated
+/// preferred content size as content grows downward from the status item.
 struct ExpandableSection<Label: View, Content: View>: View {
     @Binding var expanded: Bool
     @ViewBuilder let label: () -> Label
@@ -38,11 +38,9 @@ struct ExpandableSection<Label: View, Content: View>: View {
     }
 }
 
-/// Wraps NSOpenPanel-style modal work so the widget panel doesn't dismiss
-/// itself when the dialog takes key status.
+/// Keeps file-picker call sites explicit while native NSPopover owns normal
+/// transient dismissal behavior.
 @discardableResult
 func withPanelHeldOpen<T>(_ work: () -> T) -> T {
-    WidgetPanel.holdOpen = true
-    defer { WidgetPanel.holdOpen = false }
-    return work()
+    work()
 }

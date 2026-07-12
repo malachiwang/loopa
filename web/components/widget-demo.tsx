@@ -52,28 +52,32 @@ export function WidgetDemo() {
         </span>
       </div>
 
-      <div className="row" style={{ alignItems: "center" }}>
-        <svg width="56" height="56" viewBox="0 0 100 100" style={{ borderRadius: 8, flexShrink: 0 }}>
-          <rect width="100" height="100" fill={`hsl(${track.hue}, 40%, 13%)`} />
+      <svg className="demo-cover" viewBox="0 0 200 200" role="img" aria-label={`${track.title} cover art`}>
+          <defs>
+            <linearGradient id="demo-cover-gradient" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor={`hsl(${track.hue}, 35%, 20%)`} />
+              <stop offset="1" stopColor="var(--color-surface-0)" />
+            </linearGradient>
+          </defs>
+          <rect width="200" height="200" fill="url(#demo-cover-gradient)" />
           {[38, 62, 30, 55, 44].map((height, i) => (
             <rect
               key={i}
-              x={14 + i * 16}
-              y={72 - (playing ? height : height * 0.5)}
-              width={9}
+              x={28 + i * 30}
+              y={158 - (playing ? height : height * 0.35)}
+              width={15}
               height={playing ? height : height * 0.5}
-              rx={3}
+              rx={5}
               fill={`hsl(${track.hue}, 55%, ${40 + i * 5}%)`}
-              style={{ transition: "all 0.4s ease" }}
+              style={{ transition: "all var(--motion-duration-med) var(--motion-ease)" }}
             />
           ))}
-        </svg>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>{playing ? track.title : "Stopped"}</div>
+      </svg>
+      <div className="demo-metadata">
+          <div style={{ fontWeight: 600, fontSize: "1rem" }}>{playing ? track.title : "Stopped"}</div>
           <div className="muted" style={{ fontSize: "0.75rem" }}>
             {playing ? track.sub : "Resume position saved. Obviously."}
           </div>
-        </div>
       </div>
 
       <div className="row" style={{ margin: "0.6rem 0", gap: "0.5rem" }}>
@@ -84,18 +88,31 @@ export function WidgetDemo() {
         <span className="faint small" style={{ fontVariantNumeric: "tabular-nums" }}>{clock(track.duration)}</span>
       </div>
 
-      <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap" }}>
+      <div className="row" style={{ justifyContent: "center", marginBottom: "0.85rem" }}>
+        <button
+          type="button"
+          className="demo-play"
+          aria-label={playing ? "Pause demo" : "Resume demo"}
+          onClick={() => setState(playing ? "stopped" : "done")}
+          style={{ background: `hsl(${track.hue}, 60%, 55%)` }}
+        >
+          {playing ? "Ⅱ" : "▶"}
+        </button>
+      </div>
+
+      <button type="button" className="secondary" onClick={() => setState("stopped")} disabled={!playing} style={{ width: "100%" }}>
+        ■&ensp; Stop Music
+      </button>
+
+      <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
         <button type="button" className="secondary" onClick={() => trigger("done")}>
-          Agent finishes
+          Done
         </button>
         <button type="button" className="secondary" onClick={() => trigger("paused")}>
-          Agent needs permission
+          Paused
         </button>
         <button type="button" className="secondary" onClick={() => trigger("working")}>
-          Agent starts working
-        </button>
-        <button type="button" onClick={() => setState("stopped")} disabled={!playing}>
-          Stop Music
+          Working
         </button>
       </div>
       <div className="row" style={{ gap: "0.3rem", marginTop: "0.6rem" }}>
