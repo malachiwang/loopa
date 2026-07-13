@@ -16,6 +16,7 @@ export function NavLinks({ signedIn }: { signedIn: boolean }) {
       ? [
           { href: "/activity", label: "Activity" },
           { href: "/friends", label: "Friends" },
+          { href: "/clubs", label: "Clubs" },
         ]
       : []),
   ];
@@ -80,6 +81,9 @@ export function AccountMenu({ user }: { user: AvatarUser }) {
           </Link>
           <Link href="/settings" onClick={() => setOpen(false)}>
             Settings
+          </Link>
+          <Link href="/clubs" onClick={() => setOpen(false)}>
+            Clubs
           </Link>
           <Link href="/settings#connect" onClick={() => setOpen(false)}>
             Connect Mac app

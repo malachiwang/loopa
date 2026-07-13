@@ -74,7 +74,9 @@ function useAuthSubmit() {
         setBusy(false);
         return;
       }
-      router.push("/dashboard");
+      const requested = new URLSearchParams(window.location.search).get("next");
+      const next = requested?.startsWith("/") && !requested.startsWith("//") ? requested : "/dashboard";
+      router.push(next);
       router.refresh();
     } catch {
       setError("Network error");

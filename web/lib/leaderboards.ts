@@ -1,7 +1,7 @@
 import { db, friendsOf, type User } from "./db";
 
 export type LeaderboardPeriod = "today" | "week" | "all";
-export type LeaderboardTab = "for-you" | "global" | "agents" | "sounds" | "chaos" | "friends";
+export type LeaderboardTab = "for-you" | "global" | "agents" | "sounds" | "chaos" | "friends" | "club";
 export type LeaderboardTone = "accent" | "paused" | "working" | "idle";
 export type MetricKind = "count" | "duration" | "days" | "tools" | "recent";
 
@@ -61,6 +61,19 @@ export const BOARD_DEFINITIONS: BoardDefinition[] = [
   { id: "friends-noise", tab: "friends", title: "Victory Noise", subtitle: "Measured playback time inside your circle.", metric: "duration", tone: "accent", valueSQL: "SUM(COALESCE(e.duration_seconds, 0))", eventWhere: "e.event_type = 'playback_stop'", chaos: true },
   { id: "friends-permission", tab: "friends", title: "Permission Goblins", subtitle: "Permission idle among people you actually know.", metric: "duration", tone: "paused", valueSQL: "SUM(COALESCE(e.idle_seconds, 0))", eventWhere: "e.idle_category = 'permission_idle'", chaos: true },
   { id: "friends-ghosts", tab: "friends", title: "Post-Ticket Ghosts", subtitle: "Agent finished. Friend vanished.", metric: "duration", tone: "idle", valueSQL: "SUM(COALESCE(e.idle_seconds, 0))", eventWhere: "e.idle_category = 'post_ticket_idle'", chaos: true },
+];
+
+export const CLUB_BOARD_DEFINITIONS: BoardDefinition[] = [
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "loops")!, tab: "club", id: "club-loops" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "noise")!, tab: "club", id: "club-noise" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "permission")!, tab: "club", id: "club-permission" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "post-idle")!, tab: "club", id: "club-post-idle" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "claude")!, tab: "club", id: "club-claude" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "codex")!, tab: "club", id: "club-codex" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "gemini")!, tab: "club", id: "club-gemini" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "late-night")!, tab: "club", id: "club-late-night" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "multi-agent")!, tab: "club", id: "club-multi-agent" },
+  { ...BOARD_DEFINITIONS.find((board) => board.id === "active-days")!, tab: "club", id: "club-active-days" },
 ];
 
 export function periodStart(period: LeaderboardPeriod): string | null {
@@ -140,6 +153,22 @@ export function runBoards(definitions: BoardDefinition[], period: LeaderboardPer
     }
     return runBoardForUsers(definition, period, viewer, users, maxRows);
   });
+}
+
+/** Club membership is the visibility boundary. Existing leaderboard opt-outs
+ * still apply, and chaos opt-outs are applied only to chaos definitions. */
+export function runClubBoards(
+  definitions: BoardDefinition[],
+  period: LeaderboardPeriod,
+  viewer: User,
+  members: User[],
+  maxRows = 250
+): BoardResult[] {
+  const regular = members.filter((member) => member.on_leaderboards === 1);
+  const chaos = regular.filter((member) => member.on_chaos_boards === 1);
+  return definitions.map((definition) =>
+    runBoardForUsers(definition, period, viewer, definition.chaos ? chaos : regular, maxRows)
+  );
 }
 
 export function boardsForTab(tab: LeaderboardTab, period: LeaderboardPeriod, viewer: User | null): BoardResult[] {
