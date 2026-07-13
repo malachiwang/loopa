@@ -37,11 +37,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>SpotifyClientID</key>
+	<string>__SPOTIFY_CLIENT_ID__</string>
 </dict>
 </plist>
 PLIST
 
 sed -i '' "s/__VERSION__/${VERSION}/" "$APP/Contents/Info.plist"
+sed -i '' "s/__SPOTIFY_CLIENT_ID__/${SPOTIFY_CLIENT_ID:-}/" "$APP/Contents/Info.plist"
 
 codesign --force -s - "$APP" >/dev/null 2>&1 || true
 

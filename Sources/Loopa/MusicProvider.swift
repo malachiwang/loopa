@@ -3,9 +3,8 @@ import Foundation
 
 // MARK: - Provider abstraction
 //
-// Provider-neutral music layer. Local playback (built-ins, files, folders) is
-// the one fully working provider today; Spotify and Apple Music are spiked
-// below with honest availability rather than fake Connect buttons.
+// Provider-neutral music layer. Local playback and Spotify are implemented;
+// Apple Music remains an honest blocked state rather than a fake Connect.
 //
 // v0.6 capability spike findings (also in the README):
 //
@@ -72,6 +71,8 @@ struct ProviderItem: Codable, Equatable {
     var artist: String?
     var artworkURL: String?
     var durationMs: Int?
+    var album: String? = nil
+    var isExplicit: Bool? = nil
 }
 
 struct ProviderError: LocalizedError {
@@ -105,15 +106,16 @@ struct SpotifyProviderSpike: MusicProvider {
     let supportsCatalogSearch = true
 
     var availability: ProviderAvailability {
+        if SpotifyTokenStore.load() != nil { return .ready }
         let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") != nil
         if installed {
-            return .notConfigured("Spotify app detected. Playback control is feasible (AppleScript), but catalog search needs registered OAuth credentials this build doesn't have.")
+            return .notConfigured("Spotify Desktop fallback is ready. Connect Spotify in the catalog picker for search and device playback.")
         }
-        return .unavailable("Spotify app not installed on this Mac.")
+        return .notConfigured("Connect Spotify in the catalog picker for search and device playback.")
     }
 
     func searchCatalog(query: String) throws -> [ProviderItem] {
-        throw ProviderError(message: "Spotify search needs OAuth credentials — not configured.")
+        throw ProviderError(message: "Spotify search runs asynchronously through SpotifyWebAPI after connection.")
     }
 }
 

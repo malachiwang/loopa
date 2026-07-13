@@ -9,45 +9,151 @@ import UniformTypeIdentifiers
 /// prefill the field — the user always confirms before anything is assigned.
 struct CatalogPickerView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject private var spotify = SpotifyAuthManager.shared
     @State private var input = ""
     @State private var fetching = false
     @State private var fetched: ProviderItem?
     @State private var message: String?
+    @State private var searchQuery = ""
+    @State private var searchResults: [ProviderItem] = []
+    @State private var clientID = SpotifyAuthManager.shared.developmentClientID
+    @State private var deviceMessage: String?
 
     private var spotifyReady: Bool { SpotifyDesktop.isInstalled }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
 
-            sourceSection
+                sourceSection
+                spotifyConnectionSection
 
-            if spotifyReady {
                 spotifyPasteSection
-            }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Providers")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
                 providerRow(
-                    name: "Spotify",
-                    status: spotifyReady ? "Desktop ready" : "Unavailable",
-                    detail: spotifyReady
-                        ? "Controls the Spotify app directly. Paste a track link above — catalog search needs Web API credentials this build doesn't have."
-                        : "Spotify app not installed on this Mac."
-                )
-                providerRow(
-                    name: "Apple Music",
-                    status: "Blocked",
+                    name: "Apple Music", status: "Blocked",
                     detail: "MusicKit needs a signed app bundle with the MusicKit entitlement — not possible in this unsigned dev build."
                 )
-            }
 
-            presetsSection
+                presetsSection
+            }
+            .padding(14)
         }
-        .padding(14)
         .frame(width: 336)
+        .frame(maxHeight: 680)
+        .task {
+            if spotify.connected { try? await spotify.refreshProfile() }
+        }
+    }
+
+    private var spotifyConnectionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Spotify")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                StatePill(label: spotify.connected ? "Connected" : (spotifyReady ? "Desktop fallback" : "Disconnected"), tint: spotify.connected ? .green : .secondary)
+            }
+            if spotify.connected {
+                Text([spotify.accountName, spotify.product?.capitalized].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if spotify.product?.lowercased() != "premium" {
+                    Text("Spotify playback control requires Spotify Premium. Search and assignment still work.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+                HStack {
+                    Button("Reconnect") { Task { await spotify.connect() } }
+                    Button("Disconnect", role: .destructive) { spotify.disconnect() }
+                }
+                .controlSize(.small)
+                HStack {
+                    Button("Open Spotify on this Mac") {
+                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+                            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                        }
+                    }
+                    .disabled(!spotifyReady)
+                    Button("Refresh devices") {
+                        Task { @MainActor in
+                            do {
+                                deviceMessage = try await SpotifyWebAPI.shared.hasAvailableDevice()
+                                    ? "Spotify device available."
+                                    : "No device yet. Open Spotify and start any track."
+                            } catch { deviceMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                .controlSize(.small)
+                if let deviceMessage {
+                    Text(deviceMessage).font(.caption2).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    TextField("Search Spotify tracks…", text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .onSubmit { search() }
+                    Button(fetching ? "…" : "Search") { search() }
+                        .disabled(fetching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                ForEach(searchResults, id: \.itemId) { item in
+                    Button { fetched = item; message = nil } label: {
+                        searchResult(item)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Text("Connect Spotify to search and assign tracks. Spotify Premium is required for Web API playback control.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(spotify.connecting ? "Connecting…" : "Connect Spotify") {
+                    Task { await spotify.connect() }
+                }
+                .disabled(spotify.connecting || spotify.clientID == nil)
+                .controlSize(.small)
+                if !spotify.hasBundledClientID {
+                    Text("Development build: paste the public Spotify Client ID. In Spotify Dashboard, register http://127.0.0.1/callback as the redirect URI (Spotify permits a dynamic loopback port). No client secret is used. You can replace an incorrect ID here.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SecureField("Development Client ID", text: $clientID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    Button("Save Client ID") {
+                        spotify.developmentClientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .controlSize(.small)
+                }
+            }
+            if let status = spotify.statusMessage {
+                Text(status).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(spotifyReady ? "Spotify Desktop fallback is available on this Mac." : "Spotify Desktop is not installed; Web playback needs an active Spotify device.")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func searchResult(_ item: ProviderItem) -> some View {
+        HStack(spacing: 8) {
+            AsyncImage(url: item.artworkURL.flatMap(URL.init(string:))) { image in image.resizable().aspectRatio(contentMode: .fill) }
+            placeholder: { RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)) }
+            .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title).font(.caption.weight(.medium)).lineLimit(1)
+                Text([item.artist, item.album].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if item.isExplicit == true { Text("E").font(.caption2.bold()).foregroundStyle(.secondary) }
+            if let ms = item.durationMs { Text(Format.clock(Double(ms) / 1000)).font(.caption2).monospacedDigit().foregroundStyle(.tertiary) }
+        }
+        .contentShape(Rectangle())
     }
 
     private var header: some View {
@@ -180,21 +286,23 @@ struct CatalogPickerView: View {
                     Text(item.title)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
-                    Text("Spotify track")
+                    Text([item.artist, item.album, "Spotify"].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
             }
             HStack(spacing: 6) {
-                Text("Use for \(appState.catalogTarget.label)?")
+                Text("Assign to:")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Button("Confirm") {
-                    appState.assignProviderTrack(item, to: appState.catalogTarget)
-                    appState.showCatalogPicker = false
+                ForEach(AgentSoundState.allCases, id: \.rawValue) { state in
+                    Button(state.label) {
+                        appState.assignProviderTrack(item, to: state)
+                        message = "\(item.title) is now the \(state.label) sound."
+                    }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
             }
         }
         .padding(6)
@@ -206,13 +314,29 @@ struct CatalogPickerView: View {
         fetching = true
         message = nil
         Task { @MainActor in
-            let item = await SpotifyDesktop.fetchMetadata(uri: uri)
+            let id = uri.components(separatedBy: ":").last ?? ""
+            let item = spotify.connected ? (try? await SpotifyWebAPI.shared.track(id: id)) : await SpotifyDesktop.fetchMetadata(uri: uri)
             fetching = false
             if let item {
                 fetched = item
             } else {
                 message = "Couldn't fetch that track's info. Check the link, or your network."
             }
+        }
+    }
+
+    private func search() {
+        guard spotify.connected else { return }
+        fetching = true
+        message = nil
+        Task { @MainActor in
+            do {
+                searchResults = try await SpotifyWebAPI.shared.search(searchQuery)
+                if searchResults.isEmpty { message = "No Spotify tracks found." }
+            } catch {
+                message = error.localizedDescription
+            }
+            fetching = false
         }
     }
 
@@ -258,14 +382,14 @@ struct CatalogPickerView: View {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    if spotifyReady, let uri = Self.presetURIs[preset.label] {
-                        Button("Load") {
-                            input = uri
-                            fetch()
+                    if spotify.connected {
+                        Button("Search") {
+                            searchQuery = preset.query
+                            search()
                         }
                         .controlSize(.small)
                     } else {
-                        Text("Connect Spotify or Apple Music")
+                        Text("Connect Spotify")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }

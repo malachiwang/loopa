@@ -47,9 +47,9 @@ Behavior rules (the point of the product):
 - Missing file / empty folder / deleted track → clean fallback to Loopa Ping with a plain message. No crashes, no silence.
 - Volume is Loopa-only (never system volume) and applies live.
 
-**Spotify works (v0.7).** If the Spotify desktop app is installed, any state's sound can be a real Spotify track: Loopa controls the app via AppleScript (`SpotifyDesktop.swift`) — play an assigned URI pinned on repeat, pause/resume in place (which is what gives Spotify sounds the same no-restart semantics as local ones), seek, and per-second now-playing polling for title/artist/position/duration/artwork. Loopa sets Spotify's own app volume, never the system volume. Click **Change** on the Done, Paused, or Working row: the chooser contains built-ins, local file/folder, and Spotify link/URI paste in one place. Loopa fetches Spotify metadata from the public oEmbed endpoint (no auth), then requires confirmation for the selected state. The Rickroll and We Are Number One presets load their canonical tracks into that same confirm-first flow — nothing is bundled or auto-assigned. Pausing inside Spotify itself is respected as a stop within a second.
+**Spotify works (v0.7).** Click **Change** on Done, Paused, or Working, then **Connect Spotify**. Loopa opens Spotify authorization in the browser and receives the callback automatically on an ephemeral `127.0.0.1` loopback port; normal users never need Terminal, tokens, environment files, or a client secret. After connecting, the chooser searches Spotify's real catalog and shows artwork, title, artist, album, duration, and explicit status before an explicit Done/Paused/Working assignment. Authorization uses PKCE and only playback-state scopes; refresh/access tokens live in the macOS Keychain and are never synced. Spotify Web API playback is preferred, requires Premium and an available Spotify device, and supports pause/resume, seek, volume, and now-playing polling. If Web playback is unavailable and Spotify Desktop is installed, Loopa retains the AppleScript fallback. Pasted Spotify URLs/URIs still work without OAuth through public oEmbed metadata. Presets perform a connected Spotify search and never auto-assign or bundle audio.
 
-Honest limitations: catalog **search** needs registered Web API credentials (not configured — the field says so); track-finished events aren't observable, so loops aren't counted for Spotify sounds; the first control attempt triggers macOS's automation permission prompt. **Apple Music** remains blocked: MusicKit requires a signed bundle with the MusicKit entitlement, which an unsigned dev build cannot have — the picker states this verbatim. The provider abstraction (`MusicProvider.swift`) and the provider-neutral `ProviderItem` storage carry everything else.
+Honest limitations: the distributed app must ship a public Spotify Client ID whose Spotify dashboard registers `http://127.0.0.1/callback` (Spotify permits a dynamic port for loopback IP literals). Until one is supplied, local development builds expose a GUI-only Client ID field in the Spotify chooser (no secret and no Terminal). Spotify may restrict unapproved development apps to allow-listed users. Web playback control requires Premium and an active device; Loopa explains both states and offers Open Spotify / Refresh devices. Track-finished events are not counted as Loopa loops. The Desktop fallback's first control attempt triggers macOS's automation prompt. **Apple Music** remains blocked on signing and the MusicKit entitlement.
 
 ## The widget
 
@@ -102,7 +102,7 @@ Leaderboards use bulk `GROUP BY` aggregates (`profileStatsBulk`) instead of per-
 ## Current limitations
 
 - Paused/Working detection is Claude Code-only; other tools honestly report Done only.
-- Spotify/Apple Music are placeholders; the preset labels stay disabled until a provider is real.
+- Spotify connection is a local music-provider authorization, never Loopa identity login. Apple Music remains deferred.
 - Avatar uploads aren't re-encoded (EXIF survives); crop before uploading if that matters.
 - Identity OAuth (Google/Apple/GitHub) is UI-ready but not configured; dev auth is username/password.
 - Streaks/"night" windows are UTC-based approximations.
@@ -110,4 +110,4 @@ Leaderboards use bulk `GROUP BY` aggregates (`profileStatsBulk`) instead of per-
 
 ## Future ideas
 
-Real Spotify/Apple Music providers (and then the Rickroll preset, legally) · OAuth identity providers · signed/notarized hosted DMG + update check · materialized leaderboard aggregates · per-tool soundboard overrides · sound packs · project aliases · team leaderboards.
+Apple Music provider · OAuth identity providers · signed/notarized hosted DMG + update check · materialized leaderboard aggregates · per-tool soundboard overrides · sound packs · project aliases · team leaderboards.

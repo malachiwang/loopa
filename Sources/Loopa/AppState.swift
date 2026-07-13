@@ -40,6 +40,7 @@ final class AppState: NSObject, ObservableObject {
     // Spotify desktop playback (SpotifyDesktop.swift). When active, position/
     // duration/metadata come from 1s AppleScript polls instead of AVAudioPlayer.
     private var spotifyActive = false
+    private var spotifyWebActive = false
     private var spotifyPosition: Double = 0
     private var spotifyDuration: Double = 0
     private var spotifyArtworkURL: String?
@@ -168,7 +169,11 @@ final class AppState: NSObject, ObservableObject {
     func seek(to position: Double) {
         if spotifyActive {
             spotifyPosition = position
-            DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.seek(to: position) }
+            if spotifyWebActive {
+                Task { try? await SpotifyWebAPI.shared.seek(milliseconds: Int(position * 1000)) }
+            } else {
+                DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.seek(to: position) }
+            }
             objectWillChange.send()
             return
         }
@@ -187,7 +192,7 @@ final class AppState: NSObject, ObservableObject {
     func canPlay(_ state: AgentSoundState) -> Bool {
         let setting = data.config.sound(for: state)
         if setting.kind == .spotify {
-            return (setting.providerItem != nil && SpotifyDesktop.isInstalled) || SoundLibrary.ensurePing() != nil
+            return (setting.providerItem != nil && (SpotifyTokenStore.load() != nil || SpotifyDesktop.isInstalled)) || SoundLibrary.ensurePing() != nil
         }
         return Soundboard.resolve(setting: setting, memory: data.session.memory(for: state)) != nil
             || SoundLibrary.ensurePing() != nil
@@ -223,7 +228,12 @@ final class AppState: NSObject, ObservableObject {
             // Switching states: remember where the old sound was.
             if spotifyActive {
                 spotifyActive = false
-                DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+                if spotifyWebActive {
+                    spotifyWebActive = false
+                    Task { try? await SpotifyWebAPI.shared.pause() }
+                } else {
+                    DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+                }
             } else {
                 saveActiveMemory()
                 audio.pause()
@@ -233,14 +243,14 @@ final class AppState: NSObject, ObservableObject {
         }
 
         if setting.kind == .spotify {
-            if setting.providerItem != nil, SpotifyDesktop.isInstalled {
+            if setting.providerItem != nil, SpotifyTokenStore.load() != nil || SpotifyDesktop.isInstalled {
                 playSpotify(setting: setting, state: state)
                 return
             }
             // No track assigned or Spotify gone: degrade like any missing sound.
-            lastError = SpotifyDesktop.isInstalled
+            lastError = setting.providerItem == nil
                 ? "No Spotify track assigned for \(state.label). Using Loopa Ping — pick one in the catalog."
-                : "Spotify isn't installed. Using Loopa Ping."
+                : "Connect Spotify or install Spotify Desktop. Using Loopa Ping."
             setting = SoundSetting(enabled: true, kind: .builtInPing)
         }
 
@@ -292,6 +302,29 @@ final class AppState: NSObject, ObservableObject {
         guard let item = setting.providerItem else { return }
         let uri = item.itemId
         let volume = Int(data.config.volume)
+        if SpotifyTokenStore.load() != nil {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    try await SpotifyWebAPI.shared.play(uri: uri)
+                    try? await SpotifyWebAPI.shared.setVolume(volume)
+                    self.activateSpotify(item: item, state: state, web: true)
+                } catch {
+                    if SpotifyDesktop.isInstalled {
+                        self.lastError = "\(error.localizedDescription) Using Spotify Desktop fallback."
+                        self.playSpotifyDesktop(item: item, state: state, volume: volume)
+                    } else {
+                        self.lastError = error.localizedDescription
+                    }
+                }
+            }
+            return
+        }
+        playSpotifyDesktop(item: item, state: state, volume: volume)
+    }
+
+    private func playSpotifyDesktop(item: ProviderItem, state: AgentSoundState, volume: Int) {
+        let uri = item.itemId
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let current = SpotifyDesktop.nowPlaying()
             if let current, current.trackId == uri, !current.isPlaying {
@@ -302,25 +335,46 @@ final class AppState: NSObject, ObservableObject {
             SpotifyDesktop.setVolume(volume)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isPlaying = true
-                self.spotifyActive = true
-                self.activeState = state
-                self.lastError = nil
-                self.playbackStartedAt = Date()
-                self.playbackSegmentStartedAt = Date()
-                self.currentTitle = item.title
-                self.currentArtist = item.artist
-                self.spotifyDuration = Double(item.durationMs ?? 0) / 1000.0
-                self.loadArtwork(fromURLString: item.artworkURL)
-                self.startTicker()
+                self.activateSpotify(item: item, state: state, web: false)
             }
         }
+    }
+
+    private func activateSpotify(item: ProviderItem, state: AgentSoundState, web: Bool) {
+        isPlaying = true
+        spotifyActive = true
+        spotifyWebActive = web
+        activeState = state
+        lastError = nil
+        playbackStartedAt = Date()
+        playbackSegmentStartedAt = Date()
+        currentTitle = item.title
+        currentArtist = item.artist
+        spotifyDuration = Double(item.durationMs ?? 0) / 1000.0
+        loadArtwork(fromURLString: item.artworkURL)
+        startTicker()
     }
 
     /// One AppleScript poll per ticker second while Spotify is active:
     /// position, duration, metadata, artwork — and if the user paused inside
     /// Spotify itself, Loopa respects it as a stop.
     private func pollSpotify() {
+        if spotifyWebActive {
+            Task { @MainActor [weak self] in
+                guard let self, self.spotifyActive else { return }
+                do {
+                    guard let now = try await SpotifyWebAPI.shared.playback() else { return }
+                    self.spotifyPosition = Double(now.positionMs) / 1000
+                    self.spotifyDuration = Double(now.item.durationMs ?? 0) / 1000
+                    self.currentTitle = now.item.title
+                    self.currentArtist = now.item.artist
+                    if !now.isPlaying { self.spotifyStoppedExternally() }
+                } catch {
+                    self.lastError = error.localizedDescription
+                }
+            }
+            return
+        }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let now = SpotifyDesktop.nowPlaying()
             DispatchQueue.main.async {
@@ -377,7 +431,12 @@ final class AppState: NSObject, ObservableObject {
         guard isPlaying else { return }
         if spotifyActive {
             spotifyActive = false
-            DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+            if spotifyWebActive {
+                spotifyWebActive = false
+                Task { try? await SpotifyWebAPI.shared.pause() }
+            } else {
+                DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+            }
         } else {
             saveActiveMemory()
             audio.pause()
@@ -755,9 +814,13 @@ final class AppState: NSObject, ObservableObject {
         data.config.volume = min(100, max(0, volume))
         audio.setVolume(data.config.volume)
         if spotifyActive {
-            // Spotify's own app volume — never the system volume.
             let v = Int(data.config.volume)
-            DispatchQueue.global(qos: .utility).async { SpotifyDesktop.setVolume(v) }
+            if spotifyWebActive {
+                Task { try? await SpotifyWebAPI.shared.setVolume(v) }
+            } else {
+                // Spotify's own app volume — never the system volume.
+                DispatchQueue.global(qos: .utility).async { SpotifyDesktop.setVolume(v) }
+            }
         }
         save()
     }
