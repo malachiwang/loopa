@@ -3,6 +3,9 @@ import { redirect } from "next/navigation";
 import { badgesOf, formatNoise, profileStats, weeklyStats } from "../../lib/db";
 import { BADGE_BY_KEY, computeArchetype } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
+import { getUserEntitlements } from "../../lib/entitlements";
+import { getUserUpgradePrompt } from "../../lib/upgrade-prompts";
+import { UpgradePrompt } from "../../components/upgrade-prompt";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +18,7 @@ export default async function RecapPage() {
   const archetype = computeArchetype(stats);
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const newBadges = badgesOf(user.id).filter((b) => b.awarded_at >= weekAgo);
+  const entitlements = getUserEntitlements(user.id);
 
   if (week.completions === 0 && week.prompts === 0 && week.noise_seconds === 0) {
     return (
@@ -27,6 +31,27 @@ export default async function RecapPage() {
             Loopa respects both possibilities equally.
           </p>
         </div>
+      </>
+    );
+  }
+
+  if (!entitlements.plus_active) {
+    const prompt = getUserUpgradePrompt(user.id, "recap");
+    return (
+      <>
+        <h1>Your Loopa Week</h1>
+        <p className="muted small">A real-data teaser. The full damage report is a Plus surface.</p>
+        <div className="panel recap-teaser">
+          <span className="upgrade-prompt-label">This week</span>
+          <strong>{week.completions} completed run{week.completions === 1 ? "" : "s"}</strong>
+          <p className="muted small">{week.top_tool ? `${week.top_tool} led the damage.` : "No dominant tool. A diversified incident."}</p>
+          <div className="recap-locked-list" aria-label="Full recap contents">
+            <span>Victory noise</span><span>Permission idle</span><span>Most chaotic day</span><span>Archetype and new badges</span>
+          </div>
+        </div>
+        {prompt ? <UpgradePrompt prompt={prompt} /> : (
+          <div className="upgrade-prompt"><div className="upgrade-prompt-copy"><strong>Full recap locked</strong><p>Your trial has already been used. Paid plans are coming later; your history remains intact.</p></div><Link className="cta secondary" href="/settings#plan">View plan</Link></div>
+        )}
       </>
     );
   }

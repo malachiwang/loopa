@@ -13,6 +13,8 @@ import {
 import { BADGE_BY_KEY, computeRatings, RATINGS_DISCLAIMER } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
 import { ProfileCard } from "../../components/profile-card";
+import { UpgradePrompt } from "../../components/upgrade-prompt";
+import { getUserUpgradePrompt } from "../../lib/upgrade-prompts";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +29,7 @@ export default async function DashboardPage() {
   const badges = badgesOf(user.id);
   const rank = rankOf(user.username);
   const feed = activityFor([user, ...friendsOf(user.id)], 7, 10);
+  const upgradePrompt = getUserUpgradePrompt(user.id, "dashboard");
 
   return (
     <>
@@ -37,6 +40,8 @@ export default async function DashboardPage() {
         {" · "}
         <span className="faint">playback and sounds live in the Mac widget</span>
       </p>
+
+      {upgradePrompt && <UpgradePrompt prompt={upgradePrompt} />}
 
       <h2>Today</h2>
       <div className="kpis">

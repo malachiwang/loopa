@@ -13,6 +13,9 @@ import {
 } from "../../lib/leaderboards";
 import { Avatar } from "../../components/avatar";
 import { Panel, Pill } from "../../components/ui";
+import { UpgradePrompt } from "../../components/upgrade-prompt";
+import { userHasEntitlement } from "../../lib/entitlements";
+import { getUserUpgradePrompt } from "../../lib/upgrade-prompts";
 
 export const dynamic = "force-dynamic";
 
@@ -129,6 +132,25 @@ function ForYou({ viewer, period, selectedBoard }: {
     .filter((item) => item.above && item.gap >= 0)
     .sort((a, b) => a.gap - b.gap)[0];
   const chaos = results.find((result) => result.definition.id === "permission");
+  const advanced = userHasEntitlement(viewer.id, "advanced_for_you");
+
+  if (!advanced) {
+    const prompt = getUserUpgradePrompt(viewer.id, "leaderboard");
+    return (
+      <>
+        <div className="for-you-callouts">
+          <PersonalCallout label="Your best board" tone={best.definition.tone}>
+            #{best.viewerRow!.rank} in {best.definition.title} · {formatBoardValue(best.viewerRow!.value, best.definition)}
+          </PersonalCallout>
+        </div>
+        {prompt ? <UpgradePrompt prompt={prompt} /> : (
+          <Panel className="locked-feature-card"><strong>Advanced For You is a Plus surface.</strong><p className="muted small">Basic rankings stay free. Deeper near-you boards and full recap context return with Plus.</p><Link href="/settings#plan">View plan</Link></Panel>
+        )}
+        <h2>Your basic board</h2>
+        <BoardGrid results={results.slice(0, 1)} tab="for-you" period={period} viewerId={viewer.id} selectedBoard={selectedBoard} />
+      </>
+    );
+  }
 
   return (
     <>

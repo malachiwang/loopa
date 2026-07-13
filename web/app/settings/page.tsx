@@ -3,6 +3,8 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { currentUser } from "../../lib/auth";
 import { Avatar } from "../../components/avatar";
+import { UserPlanPanel } from "../../components/plan-controls";
+import { getUserEntitlements } from "../../lib/entitlements";
 import { AvatarForm, LogoutButton, PasswordForm, PersonalityForm, ProfileForm, TokenPanel } from "./settings-forms";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +23,7 @@ export default async function SettingsPage() {
   const user = await currentUser();
   if (!user) redirect("/login");
   const origin = await serverUrl();
+  const entitlements = getUserEntitlements(user.id);
 
   return (
     <>
@@ -43,6 +46,11 @@ export default async function SettingsPage() {
           initialBio={user.bio ?? ""}
           initialVisibility={user.visibility}
         />
+      </div>
+
+      <h2 id="plan">Plan</h2>
+      <div className="panel plan-panel">
+        <UserPlanPanel entitlements={entitlements} />
       </div>
 
       <h2>Account</h2>

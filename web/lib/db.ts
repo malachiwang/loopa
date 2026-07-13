@@ -21,7 +21,7 @@ export interface User {
   email: string | null; // optional sign-in alias; never shown publicly
   token: string;
   password_hash: string | null; // null for pre-v0.4 dev accounts (token sign-in)
-  plan: string; // future plan flag; everyone is 'full' today and nothing checks it
+  plan: string; // legacy placeholder; real plan state lives in user_entitlements
   show_ratings: number; // personality visibility flags (1 = shown to allowed viewers)
   show_badges: number;
   show_usage: number; // usage/cost cards public — off by default
@@ -123,6 +123,71 @@ export function db(): DatabaseSync {
       created_at TEXT NOT NULL,
       UNIQUE(requester_id, recipient_id)
     );
+    CREATE TABLE IF NOT EXISTS clubs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+      visibility TEXT NOT NULL DEFAULT 'private',
+      created_by_user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS club_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'member')),
+      joined_at TEXT NOT NULL,
+      invited_by_user_id INTEGER REFERENCES users(id),
+      UNIQUE(club_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS club_invites (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      club_id INTEGER NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+      token_hash TEXT UNIQUE NOT NULL,
+      created_by_user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      max_uses INTEGER,
+      use_count INTEGER NOT NULL DEFAULT 0,
+      revoked_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS user_entitlements (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      current_plan TEXT NOT NULL DEFAULT 'free' CHECK(current_plan IN ('free', 'plus_trial', 'plus')),
+      trial_started_at TEXT,
+      trial_ends_at TEXT,
+      trial_consumed_at TEXT,
+      plus_started_at TEXT,
+      plus_ends_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS club_entitlements (
+      club_id INTEGER PRIMARY KEY REFERENCES clubs(id) ON DELETE CASCADE,
+      current_plan TEXT NOT NULL DEFAULT 'free' CHECK(current_plan IN ('free', 'club_plus_trial', 'club_plus')),
+      trial_started_at TEXT,
+      trial_ends_at TEXT,
+      trial_consumed_at TEXT,
+      club_plus_started_at TEXT,
+      club_plus_ends_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS upgrade_prompt_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      prompt_id TEXT NOT NULL,
+      seen_at TEXT NOT NULL,
+      dismissed_at TEXT,
+      converted_at TEXT,
+      UNIQUE(user_id, prompt_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_club_members_club ON club_members(club_id);
+    CREATE INDEX IF NOT EXISTS idx_club_members_user ON club_members(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_club_members_club_user ON club_members(club_id, user_id);
+    CREATE INDEX IF NOT EXISTS idx_club_invites_club ON club_invites(club_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_club_invites_hash ON club_invites(token_hash);
+    CREATE INDEX IF NOT EXISTS idx_upgrade_prompt_user ON upgrade_prompt_events(user_id, prompt_id);
   `);
   handle.exec(`
     CREATE TABLE IF NOT EXISTS badges (
