@@ -23,7 +23,7 @@ export default async function FriendsPage() {
       <h1>Friends</h1>
       <p className="muted small">
         Friend requests, both directions. Friends can see friends-only profiles and share a{" "}
-        <Link href="/leaderboard?board=friends">friends leaderboard</Link>.
+        <Link href="/leaderboard?tab=friends&period=week">friends leaderboard</Link>.
       </p>
 
       <h2>Add a friend</h2>

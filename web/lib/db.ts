@@ -143,6 +143,8 @@ export function db(): DatabaseSync {
   ensureColumn(handle, "users", "email", "email TEXT");
   handle.exec(`
     CREATE INDEX IF NOT EXISTS idx_events_user_type ON events(user_id, event_type, occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_events_type_time_user ON events(event_type, occurred_at, user_id);
+    CREATE INDEX IF NOT EXISTS idx_events_source_type_time_user ON events(source, event_type, occurred_at, user_id);
     CREATE INDEX IF NOT EXISTS idx_badges_user ON badges(user_id, awarded_at);
     CREATE INDEX IF NOT EXISTS idx_friendships_recipient ON friendships(recipient_id, status);
     CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status);
