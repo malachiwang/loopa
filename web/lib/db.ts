@@ -182,6 +182,15 @@ export function db(): DatabaseSync {
       converted_at TEXT,
       UNIQUE(user_id, prompt_id)
     );
+    CREATE TABLE IF NOT EXISTS user_appearance (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL,
+      theme_preset TEXT NOT NULL,
+      accent TEXT NOT NULL,
+      motion TEXT NOT NULL,
+      background TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS idx_club_members_club ON club_members(club_id);
     CREATE INDEX IF NOT EXISTS idx_club_members_user ON club_members(user_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_club_members_club_user ON club_members(club_id, user_id);
@@ -206,6 +215,13 @@ export function db(): DatabaseSync {
   ensureColumn(handle, "users", "avatar_ext", "avatar_ext TEXT");
   // v0.6: optional email (sign-in alias; never required, never public).
   ensureColumn(handle, "users", "email", "email TEXT");
+  // Event indexes below depend on columns added by the v0.4 migration. Run
+  // these additions first so a genuinely fresh database can initialize too.
+  ensureColumn(handle, "events", "event_type", "event_type TEXT NOT NULL DEFAULT 'completion'");
+  ensureColumn(handle, "events", "model_name", "model_name TEXT");
+  ensureColumn(handle, "events", "idle_category", "idle_category TEXT");
+  ensureColumn(handle, "events", "idle_seconds", "idle_seconds INTEGER");
+  ensureColumn(handle, "events", "duration_seconds", "duration_seconds INTEGER");
   handle.exec(`
     CREATE INDEX IF NOT EXISTS idx_events_user_type ON events(user_id, event_type, occurred_at);
     CREATE INDEX IF NOT EXISTS idx_events_type_time_user ON events(event_type, occurred_at, user_id);
@@ -223,11 +239,6 @@ export function db(): DatabaseSync {
   ensureColumn(handle, "users", "show_breakdown", "show_breakdown INTEGER NOT NULL DEFAULT 1");
   ensureColumn(handle, "users", "on_leaderboards", "on_leaderboards INTEGER NOT NULL DEFAULT 1");
   ensureColumn(handle, "users", "on_chaos_boards", "on_chaos_boards INTEGER NOT NULL DEFAULT 1");
-  ensureColumn(handle, "events", "event_type", "event_type TEXT NOT NULL DEFAULT 'completion'");
-  ensureColumn(handle, "events", "model_name", "model_name TEXT");
-  ensureColumn(handle, "events", "idle_category", "idle_category TEXT");
-  ensureColumn(handle, "events", "idle_seconds", "idle_seconds INTEGER");
-  ensureColumn(handle, "events", "duration_seconds", "duration_seconds INTEGER");
   ensureColumn(handle, "user_stats", "permission_idle_seconds", "permission_idle_seconds INTEGER NOT NULL DEFAULT 0");
   ensureColumn(handle, "user_stats", "post_ticket_idle_seconds", "post_ticket_idle_seconds INTEGER NOT NULL DEFAULT 0");
   ensureColumn(handle, "user_stats", "permission_prompts", "permission_prompts INTEGER NOT NULL DEFAULT 0");

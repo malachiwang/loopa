@@ -6,6 +6,8 @@ import { Avatar } from "../../components/avatar";
 import { UserPlanPanel } from "../../components/plan-controls";
 import { getUserEntitlements } from "../../lib/entitlements";
 import { AvatarForm, LogoutButton, PasswordForm, PersonalityForm, ProfileForm, TokenPanel } from "./settings-forms";
+import { getUserAppearance } from "../../lib/appearance";
+import { AppearanceSettingsForm } from "./appearance-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,7 @@ export default async function SettingsPage() {
   if (!user) redirect("/login");
   const origin = await serverUrl();
   const entitlements = getUserEntitlements(user.id);
+  const appearance = getUserAppearance(user.id);
 
   return (
     <>
@@ -46,6 +49,15 @@ export default async function SettingsPage() {
           initialBio={user.bio ?? ""}
           initialVisibility={user.visibility}
         />
+      </div>
+
+      <h2 id="appearance">Appearance</h2>
+      <div className="panel appearance-panel">
+        <div className="appearance-intro">
+          <strong>Loopa, in different lighting.</strong>
+          <p className="muted small">Choose a preset, then tune mode, accent, motion, and background. Changes preview across this page before you save.</p>
+        </div>
+        <AppearanceSettingsForm initial={appearance} />
       </div>
 
       <h2 id="plan">Plan</h2>

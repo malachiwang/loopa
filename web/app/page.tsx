@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { currentUser } from "../lib/auth";
 import { WidgetDemo } from "../components/widget-demo";
+import { Panel, Pill } from "../components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -56,7 +57,7 @@ export default async function Home() {
       </div>
 
       <h2>How it works</h2>
-      <div className="panel">
+      <Panel>
         <ol className="steps" style={{ margin: 0 }}>
           <li>Install the menu-bar widget. It works immediately — Loopa Ping comes built in.</li>
           <li>Pick what plays when agents are <strong>Done</strong>, <strong>Paused</strong> on a permission prompt, or <strong>Working</strong>. Your files, your folders, your questionable taste.</li>
@@ -64,10 +65,10 @@ export default async function Home() {
           <li>The song loops until you stop it. Another ticket lands mid-song? It keeps playing. That&apos;s the feature.</li>
           <li>Sign in later, if you want the gremlin stats: idle time, badges, archetypes, leaderboards.</li>
         </ol>
-      </div>
+      </Panel>
 
       <h2 id="download">Download Loopa for macOS</h2>
-      <div className="panel">
+      <Panel>
         <p className="muted small" style={{ marginTop: 0 }}>
           Native menu-bar app. Requires macOS 13+, Apple Silicon or Intel. No account needed.
         </p>
@@ -76,7 +77,7 @@ export default async function Home() {
             <a className="cta" href={dmg.href} download>
               Download Loopa.dmg
             </a>
-            <span className="pill">Version {dmg.version}</span>
+            <Pill>Version {dmg.version}</Pill>
             <span className="faint small">Unsigned dev build — macOS will ask once before first open.</span>
           </p>
         ) : (
@@ -89,7 +90,7 @@ export default async function Home() {
             </span>
           </p>
         )}
-      </div>
+      </Panel>
 
       <h2>Privacy, short version</h2>
       <p className="muted small" style={{ maxWidth: 620 }}>
