@@ -8,11 +8,13 @@ import {
   friendshipBetween,
   profileStats,
   userByUsername,
+  type ProfileStats,
+  type User,
 } from "../../../lib/db";
-import { BADGE_BY_KEY, computeRatings, RATINGS_DISCLAIMER } from "../../../lib/personality";
+import { BADGE_BY_KEY, computeArchetype, computeRatings, RATINGS_DISCLAIMER, type Ratings } from "../../../lib/personality";
 import { currentUser } from "../../../lib/auth";
 import { Avatar } from "../../../components/avatar";
-import { ProfileCard } from "../../../components/profile-card";
+import { Badge, GradeChip, KpiGrid, Panel, StatPanel, Tag } from "../../../components/ui";
 import { FriendButton } from "./friend-button";
 import { CopyLinkButton } from "./copy-link";
 
@@ -28,27 +30,41 @@ export default async function ProfilePage({ params }: { params: Promise<{ userna
   const isSelf = viewer?.id === user.id;
   const friendship = viewer && !isSelf ? friendshipBetween(viewer.id, user.id) : null;
 
+  const stats = visible ? profileStats(user) : null;
+  const ratings = stats ? computeRatings(stats) : null;
+  const archetype = stats ? computeArchetype(stats) : null;
+
   return (
     <>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <span className="user-cell" style={{ gap: "0.8rem" }}>
-          <Avatar user={user} size={64} />
-          <div>
-            <h1 style={{ marginBottom: 0 }}>{user.display_name ?? `@${user.username}`}</h1>
-            <p className="muted small" style={{ margin: 0 }}>
-              @{user.username} · joined {new Date(user.created_at).toLocaleDateString()}
-              {user.visibility !== "public" && ` · ${user.visibility === "friends" ? "friends-only" : "private"} profile`}
-            </p>
+      <div style={{ display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap", marginBottom: 20 }}>
+        <Avatar user={user} size={88} radius="var(--radius-lg)" />
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 200 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <h1 style={{ margin: 0 }}>{user.display_name ?? `@${user.username}`}</h1>
+            {ratings && <Tag tone="amber" variant="solid">Lv {ratings.level}</Tag>}
           </div>
-        </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--muted)" }}>@{user.username}</span>
+            <span style={{ color: "var(--faint)" }}>·</span>
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--faint)" }}>joined {new Date(user.created_at).toLocaleDateString()}</span>
+            {archetype && (user.show_ratings === 1 || isSelf) && (
+              <>
+                <span style={{ color: "var(--faint)" }}>·</span>
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--accent-text)" }}>{archetype.name}</span>
+              </>
+            )}
+            {user.visibility !== "public" && (
+              <>
+                <span style={{ color: "var(--faint)" }}>·</span>
+                <span className="faint small">{user.visibility === "friends" ? "friends-only" : "private"} profile</span>
+              </>
+            )}
+          </div>
+        </div>
         <span className="row">
           <CopyLinkButton username={user.username} />
           {viewer && !isSelf && (
-            <FriendButton
-              username={user.username}
-              status={friendship?.status ?? null}
-              requestedByMe={friendship?.requester_id === viewer.id}
-            />
+            <FriendButton username={user.username} status={friendship?.status ?? null} requestedByMe={friendship?.requester_id === viewer.id} />
           )}
           {isSelf && (
             <Link className="cta secondary" href="/settings">
@@ -60,124 +76,80 @@ export default async function ProfilePage({ params }: { params: Promise<{ userna
 
       {user.bio && <p style={{ maxWidth: 560 }}>{user.bio}</p>}
 
-      {!visible ? (
-        <div className="panel">
+      {!visible || !stats || !ratings ? (
+        <Panel>
           <p className="muted small" style={{ margin: 0 }}>
             This profile is {user.visibility === "friends" ? "friends-only. Send a friend request to see stats." : "private."}
           </p>
-        </div>
+        </Panel>
       ) : (
-        <ProfileBody username={user.username} isSelf={isSelf} />
+        <ProfileBody user={user} stats={stats} ratings={ratings} isSelf={isSelf} />
       )}
     </>
   );
 }
 
-async function ProfileBody({ username, isSelf }: { username: string; isSelf: boolean }) {
-  const user = userByUsername(username)!;
-  const stats = profileStats(user);
-  // Personality visibility flags apply to other viewers; you always see your own.
+function ProfileBody({ user, stats, ratings, isSelf }: { user: User; stats: ProfileStats; ratings: Ratings; isSelf: boolean }) {
   const showRatings = isSelf || user.show_ratings === 1;
   const showBadges = isSelf || user.show_badges === 1;
   const showBreakdown = isSelf || user.show_breakdown === 1;
   const badges = showBadges ? badgesOf(user.id) : [];
-  const ratings = computeRatings(stats);
   const feed = activityFor([user], 10, 10);
 
   return (
     <>
-      <div className="split">
+      <StatPanel
+        items={[
+          { label: "Loops endured", value: stats.loops_finished.toLocaleString(), featured: true, sub: "the basic unit of damage" },
+          { label: "Victory noise", value: formatNoise(stats.victory_noise_seconds), tone: "copper", sub: "measured playback" },
+          { label: "Chaos index", value: ratings.chaosIndex, tone: "ember", sub: "weighted by vibes" },
+          { label: "Streak", value: `${stats.current_streak_days}d`, tone: "amber", sub: "current run" },
+        ]}
+      />
+
+      <div className="split" style={{ marginTop: "1.1rem", alignItems: "flex-start" }}>
         <div>
-          <h2 style={{ marginTop: 0 }}>Card</h2>
-          <ProfileCard stats={stats} badges={badges} showRatings={showRatings} showBadges={showBadges} />
+          <h2 style={{ marginTop: 0 }}>Engineer rating</h2>
+          {showRatings ? (
+            <Panel style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+              {ratings.lines.map((line) => (
+                <div key={line.key} style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+                  <GradeChip grade={line.grade} size="sm" />
+                  <span style={{ fontSize: "0.9rem", color: "var(--text-hi)" }}>{line.label}</span>
+                </div>
+              ))}
+              <p className="faint small" style={{ margin: "0.6rem 0 0", fontFamily: "var(--font-mono)" }}>{RATINGS_DISCLAIMER}</p>
+            </Panel>
+          ) : (
+            <p className="muted small">Hidden by this user. Respect the mystery.</p>
+          )}
         </div>
         <div>
-          {showRatings ? (
-            <>
-              <h2 style={{ marginTop: 0 }}>Engineer rating</h2>
-              <div className="panel">
-                <table>
-                  <tbody>
-                    {ratings.lines.map((line) => (
-                      <tr key={line.key}>
-                        <td className="muted">{line.label}</td>
-                        <td className="num" style={{ fontWeight: 700 }}>
-                          {line.grade}
-                        </td>
-                      </tr>
-                    ))}
-                    <tr>
-                      <td className="muted">Chaos Index</td>
-                      <td className="num" style={{ fontWeight: 700 }}>
-                        {ratings.chaosIndex}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <p className="faint small" style={{ marginBottom: 0 }}>
-                  {RATINGS_DISCLAIMER}
-                </p>
-              </div>
-            </>
+          <h2 style={{ marginTop: 0 }}>Badges {showBadges ? `(${badges.length})` : ""}</h2>
+          {!showBadges ? (
+            <p className="muted small">Hidden by this user.</p>
+          ) : badges.length === 0 ? (
+            <p className="muted small">No badges yet. Suspiciously well-adjusted.</p>
           ) : (
-            <>
-              <h2 style={{ marginTop: 0 }}>Engineer rating</h2>
-              <p className="muted small">Hidden by this user. Respect the mystery.</p>
-            </>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+              {badges.map((b) => (
+                <Badge key={b.badge_key} name={BADGE_BY_KEY[b.badge_key]?.name ?? b.badge_key} description={BADGE_BY_KEY[b.badge_key]?.description} />
+              ))}
+            </div>
           )}
         </div>
       </div>
 
       <h2>Stats</h2>
-      <div className="kpis">
-        <div className="kpi">
-          <div className="label">Tickets</div>
-          <div className="value">{stats.tickets_completed}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Streak</div>
-          <div className="value">{stats.current_streak_days}d</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Victory noise</div>
-          <div className="value">{formatNoise(stats.victory_noise_seconds)}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Loops endured</div>
-          <div className="value">{stats.loops_finished}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Permission idle</div>
-          <div className="value">{formatNoise(stats.permission_idle_seconds)}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Post-ticket idle</div>
-          <div className="value">{formatNoise(stats.post_ticket_idle_seconds)}</div>
-        </div>
-        {showBreakdown && (
-          <div className="kpi">
-            <div className="label">Top tool</div>
-            <div className="value">{stats.favorite_tool ?? "—"}</div>
-          </div>
-        )}
-        <div className="kpi">
-          <div className="label">Last active</div>
-          <div className="value">{stats.last_active_at ? new Date(stats.last_active_at).toLocaleDateString() : "—"}</div>
-        </div>
-      </div>
-
-      {showBadges && badges.length > 0 && (
-        <>
-          <h2>Badges ({badges.length})</h2>
-          <div className="pills">
-            {badges.map((b) => (
-              <span className="pill" key={b.badge_key} title={BADGE_BY_KEY[b.badge_key]?.description}>
-                {BADGE_BY_KEY[b.badge_key]?.name ?? b.badge_key}
-              </span>
-            ))}
-          </div>
-        </>
-      )}
+      <KpiGrid
+        items={[
+          { label: "Tickets", value: stats.tickets_completed },
+          { label: "Permission idle", value: formatNoise(stats.permission_idle_seconds) },
+          { label: "Post-ticket idle", value: formatNoise(stats.post_ticket_idle_seconds) },
+          ...(showBreakdown ? [{ label: "Top tool", value: stats.favorite_tool ?? "—" }] : []),
+          { label: "Last active", value: stats.last_active_at ? new Date(stats.last_active_at).toLocaleDateString() : "—" },
+        ]}
+      />
 
       <h2>Recent activity</h2>
       {feed.length === 0 ? (
@@ -193,9 +165,7 @@ async function ProfileBody({ username, isSelf }: { username: string; isSelf: boo
         </ul>
       )}
 
-      <p className="faint small">
-        Stats only: counts, streaks, and idle time. Nothing about what was actually built.
-      </p>
+      <p className="faint small" style={{ marginTop: "1rem" }}>Stats only: counts, streaks, and idle time. Nothing about what was actually built.</p>
     </>
   );
 }

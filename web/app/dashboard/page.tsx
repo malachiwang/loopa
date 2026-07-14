@@ -10,11 +10,12 @@ import {
   rankOf,
   todayStats,
 } from "../../lib/db";
-import { BADGE_BY_KEY, computeRatings, RATINGS_DISCLAIMER } from "../../lib/personality";
+import { BADGE_BY_KEY, computeArchetype, computeRatings, RATINGS_DISCLAIMER } from "../../lib/personality";
 import { currentUser } from "../../lib/auth";
 import { ProfileCard } from "../../components/profile-card";
 import { UpgradePrompt } from "../../components/upgrade-prompt";
 import { getUserUpgradePrompt } from "../../lib/upgrade-prompts";
+import { Badge, GradeChip, KpiGrid, Panel, StatPanel } from "../../components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,7 @@ export default async function DashboardPage() {
   const today = todayStats(user.id);
   const stats = profileStats(user);
   const ratings = computeRatings(stats);
+  const archetype = computeArchetype(stats);
   const badges = badgesOf(user.id);
   const rank = rankOf(user.username);
   const feed = activityFor([user, ...friendsOf(user.id)], 7, 10);
@@ -44,26 +46,14 @@ export default async function DashboardPage() {
       {upgradePrompt && <UpgradePrompt prompt={upgradePrompt} />}
 
       <h2>Today</h2>
-      <div className="kpis">
-        <div className="kpi">
-          <div className="label">Tickets</div>
-          <div className="value">{today.tickets}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Permission idle</div>
-          <div className="value">{formatNoise(today.permission_idle)}</div>
-          <div className="sub">{today.prompts} prompt{today.prompts === 1 ? "" : "s"}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Post-ticket idle</div>
-          <div className="value">{formatNoise(today.post_ticket_idle)}</div>
-          <div className="sub">time before you noticed</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Top tool</div>
-          <div className="value">{today.top_tool ?? "—"}</div>
-        </div>
-      </div>
+      <StatPanel
+        items={[
+          { label: "Loops today", value: today.tickets, featured: true, sub: "since 00:00 UTC" },
+          { label: "Permission idle", value: formatNoise(today.permission_idle), tone: "ember", sub: `${today.prompts} prompt${today.prompts === 1 ? "" : "s"}` },
+          { label: "Post-ticket idle", value: formatNoise(today.post_ticket_idle), tone: "copper", sub: "before you noticed" },
+          { label: "Top tool", value: today.top_tool ?? "—", tone: "steel", sub: "most active today" },
+        ]}
+      />
 
       <div className="split" style={{ marginTop: "1.5rem" }}>
         <div>
@@ -72,79 +62,57 @@ export default async function DashboardPage() {
         </div>
         <div>
           <h2 style={{ marginTop: 0 }}>Engineer rating</h2>
-          <div className="panel">
-            <table>
-              <tbody>
-                {ratings.lines.map((line) => (
-                  <tr key={line.key}>
-                    <td className="muted">{line.label}</td>
-                    <td className="num" style={{ fontWeight: 700 }}>
-                      {line.grade}
-                    </td>
-                    <td className="faint small">{line.note ?? ""}</td>
-                  </tr>
-                ))}
-                <tr>
-                  <td className="muted">Chaos Index</td>
-                  <td className="num" style={{ fontWeight: 700 }}>
-                    {ratings.chaosIndex}
-                  </td>
-                  <td className="faint small">/ 100</td>
-                </tr>
-              </tbody>
-            </table>
-            <p className="faint small" style={{ marginBottom: 0 }}>
-              {RATINGS_DISCLAIMER}
-            </p>
-          </div>
+          <Panel padding={0} style={{ overflow: "hidden" }}>
+            <div style={{ padding: "16px 18px", background: "linear-gradient(160deg, var(--accent-soft), transparent 64%)" }}>
+              <span className="loopa-label">Archetype</span>
+              <strong style={{ display: "block", color: "var(--text-hi)", fontSize: "1.05rem", margin: "6px 0 2px" }}>{archetype.name}</strong>
+              <span className="muted small">{archetype.blurb}</span>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", marginTop: "0.8rem" }}>
+                <span className="loopa-label">Chaos Index</span>
+                <span style={{ fontFamily: "var(--font-display)", fontWeight: 700, fontSize: "1.5rem", color: "var(--accent-text)", fontVariantNumeric: "tabular-nums" }}>{ratings.chaosIndex}</span>
+                <span className="faint small">/ 100 · Lv {ratings.level}</span>
+              </div>
+            </div>
+            <div style={{ padding: "16px 18px", borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+              {ratings.lines.map((line) => (
+                <div key={line.key} style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+                  <GradeChip grade={line.grade} size="sm" />
+                  <span style={{ fontSize: "0.9rem", color: "var(--text-hi)", width: 160, flex: "none" }}>{line.label}</span>
+                  {line.note && <span className="faint small" style={{ fontFamily: "var(--font-mono)", flex: 1 }}>{line.note}</span>}
+                </div>
+              ))}
+              <p className="faint small" style={{ margin: "0.6rem 0 0", fontFamily: "var(--font-mono)" }}>{RATINGS_DISCLAIMER}</p>
+            </div>
+          </Panel>
         </div>
       </div>
 
       <h2>All time</h2>
-      <div className="kpis">
-        <div className="kpi">
-          <div className="label">Tickets</div>
-          <div className="value">{stats.tickets_completed}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Streak</div>
-          <div className="value">{stats.current_streak_days}d</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Victory noise</div>
-          <div className="value">{formatNoise(stats.victory_noise_seconds)}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Loops endured</div>
-          <div className="value">{stats.loops_finished}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Permission idle</div>
-          <div className="value">{formatNoise(stats.permission_idle_seconds)}</div>
-          <div className="sub">
-            {stats.avg_permission_response_seconds != null
-              ? `avg ${formatNoise(stats.avg_permission_response_seconds)} / prompt`
-              : "no prompts yet"}
-          </div>
-        </div>
-        <div className="kpi">
-          <div className="label">Post-ticket idle</div>
-          <div className="value">{formatNoise(stats.post_ticket_idle_seconds)}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">Top model</div>
-          <div className="value">{stats.top_model ?? "Unknown"}</div>
-          <div className="sub">{stats.top_model ? "" : "no model data synced"}</div>
-        </div>
-        <div className="kpi">
-          <div className="label">API-equivalent cost</div>
-          <div className="value">—</div>
-          <div className="sub">unavailable: no token counts. Loopa won&apos;t guess.</div>
-        </div>
+      <StatPanel
+        items={[
+          { label: "Loops endured", value: stats.loops_finished, featured: true, sub: "the basic unit of damage" },
+          { label: "Victory noise", value: formatNoise(stats.victory_noise_seconds), tone: "copper", sub: "dedication, not output" },
+          { label: "Streak", value: `${stats.current_streak_days}d`, tone: "amber", sub: "current run" },
+          { label: "Tickets", value: stats.tickets_completed, tone: "steel", sub: "closed all time" },
+        ]}
+      />
+      <div style={{ marginTop: "0.75rem" }}>
+        <KpiGrid
+          items={[
+            {
+              label: "Permission idle",
+              value: formatNoise(stats.permission_idle_seconds),
+              sub: stats.avg_permission_response_seconds != null ? `avg ${formatNoise(stats.avg_permission_response_seconds)} / prompt` : "no prompts yet",
+            },
+            { label: "Post-ticket idle", value: formatNoise(stats.post_ticket_idle_seconds), sub: "before you noticed" },
+            { label: "Top model", value: stats.top_model ?? "Unknown", sub: stats.top_model ? "" : "no model data synced" },
+            { label: "API-equivalent cost", value: "—", sub: "unavailable: no token counts. Loopa won't guess." },
+          ]}
+        />
       </div>
 
       {stats.permission_prompts >= 10 && stats.permission_idle_seconds >= 1800 && (
-        <p className="muted small" style={{ maxWidth: 640 }}>
+        <p className="muted small" style={{ maxWidth: 640, marginTop: "1rem" }}>
           You&apos;ve waited {formatNoise(stats.permission_idle_seconds)} across {stats.permission_prompts} permission
           prompts. If most of those were approvals in workspaces you trust, it may be worth reviewing per-project
           permission settings for those tools — deliberately, not globally.
@@ -155,11 +123,13 @@ export default async function DashboardPage() {
       {badges.length === 0 ? (
         <p className="muted small">None yet. The first one is embarrassingly easy.</p>
       ) : (
-        <div className="pills">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
           {badges.map((b) => (
-            <span className="pill" key={b.badge_key} title={BADGE_BY_KEY[b.badge_key]?.description}>
-              {BADGE_BY_KEY[b.badge_key]?.name ?? b.badge_key}
-            </span>
+            <Badge
+              key={b.badge_key}
+              name={BADGE_BY_KEY[b.badge_key]?.name ?? b.badge_key}
+              description={BADGE_BY_KEY[b.badge_key]?.description}
+            />
           ))}
         </div>
       )}
