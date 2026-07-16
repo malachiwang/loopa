@@ -122,6 +122,10 @@ export function WidgetDemo() {
           </span>
         ))}
       </div>
+      <p className="demo-hover-detail">
+        Soundboard — Done: {TRACKS.done.title} · Paused: {TRACKS.paused.title} · Working: {TRACKS.working.title}.
+        Missing file? Falls back to Loopa Ping.
+      </p>
       <p className="faint small" style={{ margin: "0.5rem 0 0" }}>
         Demo. The real widget plays actual sound — yours, or Spotify&apos;s, looping until you stop it.
       </p>

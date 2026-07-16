@@ -3,6 +3,8 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { currentUser } from "../lib/auth";
 import { WidgetDemo } from "../components/widget-demo";
+import { HeroSection } from "../components/hero-loop-field";
+import { MagneticCard } from "../components/magnetic-card";
 import { Panel, Pill } from "../components/ui";
 
 export const dynamic = "force-dynamic";
@@ -30,31 +32,35 @@ export default async function Home() {
 
   return (
     <>
-      <div className="split" style={{ alignItems: "center", marginTop: "1rem" }}>
-        <div>
-          <h1 style={{ fontSize: "1.8rem" }}>Loopa</h1>
-          <p className="tagline">reverse Strava for engineers</p>
-          <p style={{ maxWidth: 400, fontSize: "1.02rem" }}>
-            Play music when your coding agent finishes.
-            <br />
-            Track the damage later.
-          </p>
-          <p className="row" style={{ marginTop: "1.1rem" }}>
-            <a className="cta" href="#download">
-              Download for macOS
-            </a>
-            <Link className="cta secondary" href="/leaderboard">
-              View leaderboard
-            </Link>
-            {user && (
-              <Link className="cta secondary" href="/dashboard">
-                Dashboard
+      <HeroSection>
+        <div className="split" style={{ alignItems: "center" }}>
+          <div>
+            <h1 style={{ fontSize: "1.8rem" }}>Loopa</h1>
+            <p className="tagline">reverse Strava for engineers</p>
+            <p style={{ maxWidth: 400, fontSize: "1.02rem" }}>
+              Play music when your coding agent finishes.
+              <br />
+              Track the damage later.
+            </p>
+            <p className="row" style={{ marginTop: "1.1rem" }}>
+              <a className="cta" href="#download">
+                Download for macOS
+              </a>
+              <Link className="cta secondary" href="/leaderboard">
+                View leaderboard
               </Link>
-            )}
-          </p>
+              {user && (
+                <Link className="cta secondary" href="/dashboard">
+                  Dashboard
+                </Link>
+              )}
+            </p>
+          </div>
+          <MagneticCard fit>
+            <WidgetDemo />
+          </MagneticCard>
         </div>
-        <WidgetDemo />
-      </div>
+      </HeroSection>
 
       <h2>How it works</h2>
       <Panel>
@@ -68,6 +74,7 @@ export default async function Home() {
       </Panel>
 
       <h2 id="download">Download Loopa for macOS</h2>
+      <MagneticCard>
       <Panel>
         <p className="muted small" style={{ marginTop: 0 }}>
           Native menu-bar app. Requires macOS 13+, Apple Silicon or Intel. No account needed.
@@ -91,6 +98,7 @@ export default async function Home() {
           </p>
         )}
       </Panel>
+      </MagneticCard>
 
       <h2>Privacy, short version</h2>
       <p className="muted small" style={{ maxWidth: 620 }}>

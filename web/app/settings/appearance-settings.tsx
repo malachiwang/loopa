@@ -17,7 +17,7 @@ const LABELS = {
   mode: { system: "System", dark: "Dark", light: "Light" },
   accent: { "acid-lime": "Acid Lime", amber: "Amber", violet: "Violet", cyan: "Cyan", redline: "Redline", mono: "Mono" },
   motion: { system: "System", reduced: "Reduced", full: "Full" },
-  background: { clean: "Clean", waveform: "Waveform", equalizer: "Equalizer", "loop-field": "Loop Field", grain: "Grain" },
+  background: { clean: "Clean", "loop-field": "Loop Field", grain: "Grain" },
   preset: { "terminal-nightclub": "Terminal Nightclub", "permission-amber": "Permission Amber", "codex-violet": "Codex Violet", "mono-damage": "Mono Damage", "light-signal": "Light Signal" },
 } as const;
 

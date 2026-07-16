@@ -27,11 +27,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         />
       </head>
       <body>
-        <div className="appearance-background equalizer-bg" aria-hidden="true">
-          {Array.from({ length: 24 }, (_, i) => (
-            <span key={i} style={{ animationDelay: `${(i * 0.37) % 2.6}s`, animationDuration: `${2.2 + (i % 5) * 0.35}s` }} />
-          ))}
-        </div>
+        <div className="appearance-background" aria-hidden="true" />
         <nav>
           <div className="shell">
             <Link href="/" className="brand">
@@ -49,8 +45,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </div>
         </nav>
         <main className="shell">{children}</main>
-        <footer className="shell" style={{ borderTop: "1px solid var(--border)", padding: "1rem 1.25rem 2rem" }}>
-          <span className="faint small">
+        <footer className="site-footer shell">
+          <span>
             Loopa · reverse Strava for engineers · <Link href="/privacy">Privacy</Link> ·{" "}
             <Link href="/terms">Terms</Link>
           </span>

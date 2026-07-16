@@ -1,7 +1,7 @@
 export const APPEARANCE_MODES = ["system", "dark", "light"] as const;
 export const APPEARANCE_ACCENTS = ["acid-lime", "amber", "violet", "cyan", "redline", "mono"] as const;
 export const APPEARANCE_MOTIONS = ["system", "reduced", "full"] as const;
-export const APPEARANCE_BACKGROUNDS = ["clean", "waveform", "equalizer", "loop-field", "grain"] as const;
+export const APPEARANCE_BACKGROUNDS = ["clean", "loop-field", "grain"] as const;
 export const APPEARANCE_PRESETS = ["terminal-nightclub", "permission-amber", "codex-violet", "mono-damage", "light-signal"] as const;
 
 export type AppearanceMode = (typeof APPEARANCE_MODES)[number];
@@ -19,8 +19,8 @@ export interface AppearanceSettings {
 }
 
 export const PRESET_DEFAULTS: Record<AppearancePreset, AppearanceSettings> = {
-  "terminal-nightclub": { mode: "dark", theme_preset: "terminal-nightclub", accent: "acid-lime", motion: "system", background: "waveform" },
-  "permission-amber": { mode: "dark", theme_preset: "permission-amber", accent: "amber", motion: "system", background: "equalizer" },
+  "terminal-nightclub": { mode: "dark", theme_preset: "terminal-nightclub", accent: "acid-lime", motion: "system", background: "clean" },
+  "permission-amber": { mode: "dark", theme_preset: "permission-amber", accent: "amber", motion: "system", background: "clean" },
   "codex-violet": { mode: "dark", theme_preset: "codex-violet", accent: "violet", motion: "system", background: "loop-field" },
   "mono-damage": { mode: "dark", theme_preset: "mono-damage", accent: "mono", motion: "reduced", background: "grain" },
   "light-signal": { mode: "light", theme_preset: "light-signal", accent: "cyan", motion: "system", background: "grain" },
