@@ -15,16 +15,16 @@ import {
 
 const LABELS = {
   mode: { system: "System", dark: "Dark", light: "Light" },
-  accent: { "acid-lime": "Acid Lime", amber: "Amber", violet: "Violet", cyan: "Cyan", redline: "Redline", mono: "Mono" },
+  accent: { amber: "Orange", "acid-lime": "Acid Lime", violet: "Violet", cyan: "Cyan", redline: "Redline", mono: "Mono" },
   motion: { system: "System", reduced: "Reduced", full: "Full" },
   background: { clean: "Clean", "loop-field": "Loop Field", grain: "Grain" },
   preset: { "terminal-nightclub": "Terminal Nightclub", "permission-amber": "Permission Amber", "codex-violet": "Codex Violet", "mono-damage": "Mono Damage", "light-signal": "Light Signal" },
 } as const;
 
 const PRESET_COPY: Record<(typeof APPEARANCE_PRESETS)[number], string> = {
-  "terminal-nightclub": "Graphite, acid signal, late-night utility.",
-  "permission-amber": "Warm warning energy for permission-heavy nights.",
-  "codex-violet": "Cool synthetic surfaces with an active-agent pulse.",
+  "permission-amber": "The house default. Warm-black neutrals, ember-orange signal.",
+  "terminal-nightclub": "Deepest blacks, acid-lime signal, late-night utility.",
+  "codex-violet": "Cool graphite with a violet pulse.",
   "mono-damage": "Brutalist chart printout. Almost no color.",
   "light-signal": "Warm paper, graphite ink, clean signal color.",
 };
@@ -65,7 +65,7 @@ export function AppearanceSettingsForm({ initial }: { initial: AppearanceSetting
       if (!response.ok) throw new Error(body.error ?? "Could not save appearance.");
       saved.current = body.appearance;
       setAppearance(body.appearance);
-      setMessage(action === "reset" ? "Back to Terminal Nightclub." : "Appearance saved.");
+      setMessage(action === "reset" ? "Back to the house default." : "Appearance saved.");
       router.refresh();
     } catch (caught) {
       setMessage(caught instanceof Error ? caught.message : "Could not save appearance.");

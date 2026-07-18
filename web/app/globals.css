@@ -41,33 +41,36 @@
   --steel-400: #6ba1de;
   --steel-500: #4e86c8;
 
-  /* ---- Warm neutral surfaces ---- */
-  --bg: #0b0907;
-  --surface-0: #0f0c09;
-  --surface-1: #16120d;
-  --surface-2: #1e1811;
-  --surface-3: #281f16;
-  --surface-4: #33291d;
-  --border: #2b2318;
-  --border-strong: #3d3123;
+  /* ---- Neutral surfaces — the mode owns these. Dark is near-black and
+     charcoal; presets may re-temper them a degree, never re-paint them. ---- */
+  --bg: #09090a;
+  --surface-0: #0e0e10;
+  --surface-1: #141416;
+  --surface-2: #1b1b1e;
+  --surface-3: #232327;
+  --surface-4: #2d2d32;
+  --border: #26262b;
+  --border-strong: #3a3a42;
 
-  /* ---- Warm text ramp ---- */
-  --text-hi: #f8f2ea;
-  --text: #eae1d4;
-  --muted: #aa9b87;
-  --faint: #887966;
-  --ink: #160f08;
+  /* ---- Neutral text ramp ---- */
+  --text-hi: #f7f6f2;
+  --text: #e7e5e0;
+  --muted: #a3a19a;
+  --faint: #6f6d67;
+  --ink: #101010;
 
-  /* ---- Brand accent utilities — Terminal Nightclub defaults to acid signal ---- */
-  --accent: #a8e447;
-  --accent-strong: #c0f469;
-  --accent-text: #c7f77a;
-  --accent-ink: #101608;
-  --accent-soft: rgba(168, 228, 71, 0.12);
-  --accent-dim: #17220b;
-  --accent-line: rgba(168, 228, 71, 0.42);
-  --glow-accent: rgba(168, 228, 71, 0.28);
-  --glow-accent-soft: rgba(168, 228, 71, 0.14);
+  /* ---- Brand accent utilities — Loopa's default signal is ember orange.
+     The accent colors signals (primary buttons, links, active states, focus,
+     the loop field); it never floods the surfaces around them. ---- */
+  --accent: #f98a34;
+  --accent-strong: #ffad63;
+  --accent-text: #ffc994;
+  --accent-ink: #160f08;
+  --accent-soft: rgba(249, 138, 52, 0.12);
+  --accent-dim: #241608;
+  --accent-line: rgba(249, 138, 52, 0.42);
+  --glow-accent: rgba(249, 138, 52, 0.3);
+  --glow-accent-soft: rgba(249, 138, 52, 0.14);
   --glow-amber: var(--glow-accent);
   --glow-amber-soft: var(--glow-accent-soft);
 
@@ -160,7 +163,7 @@
   --grain-opacity: 0.055;
   --motion-scale: 1;
   --nav-bg: rgba(15, 12, 9, 0.78);
-  --background-glow-a: color-mix(in srgb, var(--accent) 10%, transparent);
+  --background-glow-a: color-mix(in srgb, var(--accent) 7%, transparent);
   --background-glow-b: rgba(107, 161, 222, 0.055);
 
   /* ---- Semantic surface aliases for the appearance layer ---- */
@@ -229,49 +232,45 @@
    colors stay independent so Done / Paused / Working never blur.
    ============================================================ */
 
+/* Presets are "Loopa in different lighting": they re-temper the neutral
+   surfaces by a degree or two (warm-black, deep-black, cool-black, pure-gray)
+   and pair an accent. They never tint text and never paint surfaces with the
+   accent hue — the neutral-first rule belongs to the mode. */
+
 html[data-mode="dark"][data-theme="terminal-nightclub"] {
-  --bg: #080a09;
-  --surface-0: #0d100e;
-  --surface-1: #131713;
-  --surface-2: #1a1f1a;
-  --surface-3: #222822;
-  --surface-4: #2b322b;
-  --border: #252c25;
-  --border-strong: #364036;
-  --text-hi: #f1f5ed;
-  --text: #dfe6d9;
-  --muted: #98a293;
-  --faint: #73806f;
-  --ink: #0d1209;
-  --nav-bg: rgba(13, 16, 14, 0.8);
+  --bg: #070708;
+  --surface-0: #0c0c0d;
+  --surface-1: #111113;
+  --surface-2: #18181a;
+  --surface-3: #202023;
+  --surface-4: #29292d;
+  --border: #222226;
+  --border-strong: #37373e;
+  --nav-bg: rgba(10, 10, 11, 0.82);
 }
 
 html[data-mode="dark"][data-theme="permission-amber"] {
-  --bg: #0b0907;
-  --surface-0: #0f0c09;
-  --surface-1: #16120d;
-  --surface-2: #1e1811;
-  --surface-3: #281f16;
-  --surface-4: #33291d;
-  --border: #2b2318;
-  --border-strong: #493721;
-  --nav-bg: rgba(15, 12, 9, 0.8);
+  --bg: #0b0a08;
+  --surface-0: #100f0c;
+  --surface-1: #161511;
+  --surface-2: #1d1b17;
+  --surface-3: #25231d;
+  --surface-4: #302d25;
+  --border: #292720;
+  --border-strong: #403c31;
+  --nav-bg: rgba(13, 12, 10, 0.8);
 }
 
 html[data-mode="dark"][data-theme="codex-violet"] {
-  --bg: #09080d;
-  --surface-0: #0e0c14;
-  --surface-1: #15121d;
-  --surface-2: #1d1828;
-  --surface-3: #272033;
-  --surface-4: #31283f;
-  --border: #2b2438;
-  --border-strong: #413653;
-  --text-hi: #f3eff9;
-  --text: #e0d9ea;
-  --muted: #9e94ad;
-  --faint: #897d98;
-  --nav-bg: rgba(14, 12, 20, 0.82);
+  --bg: #09090c;
+  --surface-0: #0e0e12;
+  --surface-1: #141418;
+  --surface-2: #1b1b20;
+  --surface-3: #232329;
+  --surface-4: #2d2d35;
+  --border: #26262e;
+  --border-strong: #3b3b47;
+  --nav-bg: rgba(12, 12, 16, 0.8);
   --background-glow-b: rgba(82, 213, 238, 0.055);
 }
 
@@ -281,31 +280,79 @@ html[data-mode="dark"][data-theme="mono-damage"] {
   --surface-1: #121212;
   --surface-2: #1a1a1a;
   --surface-3: #242424;
-  --surface-4: #303030;
-  --border: #2a2a2a;
-  --border-strong: #464646;
-  --text-hi: #f4f2ed;
-  --text: #dcd9d2;
-  --muted: #9b9994;
-  --faint: #85827c;
+  --surface-4: #2f2f2f;
+  --border: #272727;
+  --border-strong: #454545;
   --nav-bg: rgba(10, 10, 10, 0.86);
 }
 
+/* System mode resolving dark keeps the preset's dark tempering. */
+@media (prefers-color-scheme: dark) {
+  html[data-mode="system"][data-theme="permission-amber"] {
+    --bg: #0b0a08;
+    --surface-0: #100f0c;
+    --surface-1: #161511;
+    --surface-2: #1d1b17;
+    --surface-3: #25231d;
+    --surface-4: #302d25;
+    --border: #292720;
+    --border-strong: #403c31;
+    --nav-bg: rgba(13, 12, 10, 0.8);
+  }
+  html[data-mode="system"][data-theme="terminal-nightclub"] {
+    --bg: #070708;
+    --surface-0: #0c0c0d;
+    --surface-1: #111113;
+    --surface-2: #18181a;
+    --surface-3: #202023;
+    --surface-4: #29292d;
+    --border: #222226;
+    --border-strong: #37373e;
+    --nav-bg: rgba(10, 10, 11, 0.82);
+  }
+  html[data-mode="system"][data-theme="codex-violet"] {
+    --bg: #09090c;
+    --surface-0: #0e0e12;
+    --surface-1: #141418;
+    --surface-2: #1b1b20;
+    --surface-3: #232329;
+    --surface-4: #2d2d35;
+    --border: #26262e;
+    --border-strong: #3b3b47;
+    --nav-bg: rgba(12, 12, 16, 0.8);
+    --background-glow-b: rgba(82, 213, 238, 0.055);
+  }
+  html[data-mode="system"][data-theme="mono-damage"] {
+    --bg: #070707;
+    --surface-0: #0c0c0c;
+    --surface-1: #121212;
+    --surface-2: #1a1a1a;
+    --surface-3: #242424;
+    --surface-4: #2f2f2f;
+    --border: #272727;
+    --border-strong: #454545;
+    --nav-bg: rgba(10, 10, 10, 0.86);
+  }
+}
+
+/* Light mode: white, warm, deliberate. The page sits on pale warm gray;
+   cards and wells rise toward white. Support hues re-ink darker so text
+   roles keep their contrast. */
 html[data-mode="light"] {
   color-scheme: light;
-  --bg: #f0ede3;
-  --surface-0: #f8f5ec;
-  --surface-1: #ebe7dc;
-  --surface-2: #e2ddd0;
-  --surface-3: #d5cfc1;
-  --surface-4: #c7c0b1;
-  --border: #d2ccbf;
-  --border-strong: #b7afa0;
-  --text-hi: #171813;
-  --text: #292b24;
-  --muted: #686b60;
-  --faint: #6f7268;
-  --ink: #11130e;
+  --bg: #f2f0ea;
+  --surface-0: #ffffff;
+  --surface-1: #faf9f5;
+  --surface-2: #f0eee7;
+  --surface-3: #e6e3da;
+  --surface-4: #d8d4c8;
+  --border: #ddd9ce;
+  --border-strong: #b9b4a6;
+  --text-hi: #191814;
+  --text: #2b2a25;
+  --muted: #6b6960;
+  --faint: #8f8c82;
+  --ink: #121212;
   --done: #4e8a2c;
   --done-soft: rgba(78, 138, 44, 0.12);
   --paused: #b96a0c;
@@ -314,7 +361,14 @@ html[data-mode="light"] {
   --working-soft: rgba(56, 108, 171, 0.12);
   --danger: #b63c35;
   --success: #35764c;
-  --nav-bg: rgba(240, 237, 227, 0.84);
+  --copper-300: #8a5327;
+  --copper-400: #7c4a22;
+  --ember-400: #c04324;
+  --ember-500: #a53823;
+  --steel-300: #33689f;
+  --steel-400: #2f5f92;
+  --nav-bg: rgba(242, 240, 234, 0.85);
+  --background-glow-a: color-mix(in srgb, var(--accent) 5%, transparent);
   --background-glow-b: rgba(56, 108, 171, 0.05);
   --shadow-1: 0 1px 2px rgba(35, 31, 24, 0.08);
   --shadow-2: 0 4px 16px rgba(35, 31, 24, 0.11);
@@ -325,31 +379,26 @@ html[data-mode="light"] {
 }
 
 html[data-mode="light"][data-theme="light-signal"] {
-  --bg: #f3f0e6;
-  --surface-0: #fbf8ef;
-  --surface-1: #ede9de;
-  --surface-2: #e4dfd2;
-  --surface-3: #d8d2c4;
-  --border: #d6d0c3;
-  --border-strong: #bcb4a5;
+  --bg: #f5f3ec;
+  --surface-1: #fdfcf8;
 }
 
 @media (prefers-color-scheme: light) {
   html[data-mode="system"] {
     color-scheme: light;
-    --bg: #f0ede3;
-    --surface-0: #f8f5ec;
-    --surface-1: #ebe7dc;
-    --surface-2: #e2ddd0;
-    --surface-3: #d5cfc1;
-    --surface-4: #c7c0b1;
-    --border: #d2ccbf;
-    --border-strong: #b7afa0;
-    --text-hi: #171813;
-    --text: #292b24;
-    --muted: #686b60;
-    --faint: #6f7268;
-    --ink: #11130e;
+    --bg: #f2f0ea;
+    --surface-0: #ffffff;
+    --surface-1: #faf9f5;
+    --surface-2: #f0eee7;
+    --surface-3: #e6e3da;
+    --surface-4: #d8d4c8;
+    --border: #ddd9ce;
+    --border-strong: #b9b4a6;
+    --text-hi: #191814;
+    --text: #2b2a25;
+    --muted: #6b6960;
+    --faint: #8f8c82;
+    --ink: #121212;
     --done: #4e8a2c;
     --done-soft: rgba(78, 138, 44, 0.12);
     --paused: #b96a0c;
@@ -358,7 +407,14 @@ html[data-mode="light"][data-theme="light-signal"] {
     --working-soft: rgba(56, 108, 171, 0.12);
     --danger: #b63c35;
     --success: #35764c;
-    --nav-bg: rgba(240, 237, 227, 0.84);
+    --copper-300: #8a5327;
+    --copper-400: #7c4a22;
+    --ember-400: #c04324;
+    --ember-500: #a53823;
+    --steel-300: #33689f;
+    --steel-400: #2f5f92;
+    --nav-bg: rgba(242, 240, 234, 0.85);
+    --background-glow-a: color-mix(in srgb, var(--accent) 5%, transparent);
     --background-glow-b: rgba(56, 108, 171, 0.05);
     --shadow-1: 0 1px 2px rgba(35, 31, 24, 0.08);
     --shadow-2: 0 4px 16px rgba(35, 31, 24, 0.11);
@@ -366,6 +422,10 @@ html[data-mode="light"][data-theme="light-signal"] {
     --shadow-cover: 0 12px 28px rgba(35, 31, 24, 0.16);
     --sheen-top: inset 0 1px 0 rgba(255, 255, 255, 0.55);
     --grain-opacity: 0.035;
+  }
+  html[data-mode="system"][data-theme="light-signal"] {
+    --bg: #f5f3ec;
+    --surface-1: #fdfcf8;
   }
 }
 
@@ -841,7 +901,7 @@ h4 {
 }
 
 .loopa-gradient-text {
-  background: linear-gradient(100deg, var(--amber-300), var(--amber-500) 55%, var(--copper-400));
+  background: linear-gradient(100deg, var(--accent-strong), var(--accent) 55%, var(--accent-text));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -854,7 +914,7 @@ a {
 }
 
 a:hover {
-  color: var(--amber-200);
+  color: var(--accent-strong);
 }
 
 /* ---- cards / KPIs ---- */
@@ -1131,7 +1191,7 @@ pre {
   font-size: 0.8rem;
 }
 
-code { color: var(--amber-200); }
+code { color: var(--accent-text); }
 
 pre {
   background: var(--surface-1);
@@ -1322,6 +1382,17 @@ hr {
   will-change: transform;
 }
 
+/* Light surfaces need a touch more stroke presence to stay visible. */
+html[data-mode="light"] .hero-loop {
+  opacity: 0.3;
+}
+
+@media (prefers-color-scheme: light) {
+  html[data-mode="system"] .hero-loop {
+    opacity: 0.3;
+  }
+}
+
 .hero-loop-svg {
   display: block;
   width: 100%;
@@ -1448,7 +1519,7 @@ ol.steps li {
 }
 
 .leaderboard-tabs a.active {
-  color: var(--ink);
+  color: var(--accent-ink);
   background: var(--accent);
   box-shadow: var(--glow-sm);
 }
@@ -2304,6 +2375,8 @@ html[data-motion="reduced"] .demo-hover-detail {
   line-height: 1.35;
 }
 
+/* Swatches show what presets actually are now: neutral rooms with an
+   accent signal — not full-page skins. */
 .preset-swatch {
   display: flex;
   height: 34px;
@@ -2311,8 +2384,8 @@ html[data-motion="reduced"] .demo-hover-detail {
   gap: 3px;
   padding: 5px;
   overflow: hidden;
-  background: #0d100e;
-  border: 1px solid rgba(255,255,255,0.1);
+  background: #0c0c0d;
+  border: 1px solid rgba(128, 128, 128, 0.25);
 }
 
 .preset-swatch i {
@@ -2324,13 +2397,13 @@ html[data-motion="reduced"] .demo-hover-detail {
 
 .preset-swatch i:nth-child(2) { height: 82%; }
 .preset-swatch i:nth-child(3) { height: 58%; opacity: 0.6; }
-.preset-permission-amber { background: #16120d; }
+.preset-permission-amber { background: #161511; }
 .preset-permission-amber i { background: #f98a34; }
-.preset-codex-violet { background: #15121d; }
+.preset-codex-violet { background: #141418; }
 .preset-codex-violet i { background: #a47cf0; }
-.preset-mono-damage { background: #101010; }
+.preset-mono-damage { background: #121212; }
 .preset-mono-damage i { background: #dedbd4; }
-.preset-light-signal { background: #f3f0e6; border-color: #c9c2b4; }
+.preset-light-signal { background: #f5f3ec; border-color: #c9c2b4; }
 .preset-light-signal i { background: #188eaa; }
 
 .choice-row,
