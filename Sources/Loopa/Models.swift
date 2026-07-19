@@ -435,4 +435,13 @@ enum Format {
         f.timeStyle = .short
         return f.string(from: date)
     }
+
+    /// "just now", "3m ago", "2h ago", "5d ago" — for last-heard hook checks.
+    static func relative(_ date: Date) -> String {
+        let seconds = Date().timeIntervalSince(date)
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600))h ago" }
+        return "\(Int(seconds / 86_400))d ago"
+    }
 }

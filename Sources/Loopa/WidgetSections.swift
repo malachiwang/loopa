@@ -83,6 +83,21 @@ struct ToolCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                // Config on disk is one thing; a hook that actually reached us
+                // is proof. Show which of the two we have.
+                if status == .connected || status == .stalePath {
+                    if let heard = appState.toolLastHeard[tool] {
+                        Label("Last heard \(Format.relative(heard))", systemImage: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    } else {
+                        Label("Hooks installed, but Loopa hasn't heard from \(tool.displayName) yet. Run any prompt to confirm.", systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 HStack(spacing: 6) {
                     if tool.canAutoInstall {
                         Button(status == .stalePath ? "Repair" : "Connect") { runInstall() }
@@ -93,7 +108,8 @@ struct ToolCard: View {
                     } else {
                         Button("Copy setup") { copySnippet() }
                     }
-                    Button("Test") { runTest() }
+                    Button("Simulate") { runSimulate() }
+                        .help("Plays your Done sound as if \(tool.displayName) just finished. Nothing is recorded.")
                 }
                 .controlSize(.small)
 
@@ -159,8 +175,8 @@ struct ToolCard: View {
         appState.refreshToolStatuses()
     }
 
-    private func runTest() {
-        feedback = appState.handleEvent(type: .completion, event: tool.eventName, source: tool.source)
+    private func runSimulate() {
+        feedback = appState.simulateEvent(for: tool)
     }
 
     private func copySnippet() {

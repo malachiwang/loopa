@@ -1,30 +1,12 @@
 import Link from "next/link";
-import { readdirSync } from "node:fs";
-import path from "node:path";
 import { currentUser } from "../lib/auth";
+import { findDmg } from "../lib/dmg";
 import { WidgetDemo } from "../components/widget-demo";
 import { HeroSection } from "../components/hero-loop-field";
 import { MagneticCard } from "../components/magnetic-card";
 import { Panel, Pill } from "../components/ui";
 
 export const dynamic = "force-dynamic";
-
-/// A packaged DMG under web/public/downloads (via `./scripts/package-dmg.sh
-/// --publish`) makes the download button live. No artifact, no live button.
-function findDmg(): { href: string; version: string } | null {
-  try {
-    const dir = path.join(process.cwd(), "public", "downloads");
-    const dmgs = readdirSync(dir)
-      .filter((f) => /^Loopa-.+\.dmg$/.test(f))
-      .sort()
-      .reverse();
-    if (dmgs.length === 0) return null;
-    const version = dmgs[0].replace(/^Loopa-/, "").replace(/\.dmg$/, "");
-    return { href: `/downloads/${dmgs[0]}`, version };
-  } catch {
-    return null;
-  }
-}
 
 export default async function Home() {
   const user = await currentUser();
@@ -85,6 +67,9 @@ export default async function Home() {
               Download Loopa.dmg
             </a>
             <Pill>Version {dmg.version}</Pill>
+            <Link className="small" href="/download">
+              Setup guide
+            </Link>
             <span className="faint small">Unsigned dev build — macOS will ask once before first open.</span>
           </p>
         ) : (
@@ -92,6 +77,9 @@ export default async function Home() {
             <span className="cta secondary" style={{ cursor: "default", opacity: 0.55 }}>
               Download unavailable in dev
             </span>
+            <Link className="small" href="/download">
+              Setup guide
+            </Link>
             <span className="faint small">
               Package one locally: <code>./scripts/package-dmg.sh --publish</code>
             </span>

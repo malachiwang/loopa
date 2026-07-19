@@ -10,6 +10,30 @@ enum AgentDisplayStatus: String {
     case unknown = "Unknown"
 }
 
+/// Why something is playing right now — surfaced in the player so automatic
+/// playback, manual plays, and simulated tests never get confused.
+enum PlaybackTrigger {
+    case agent(source: String)
+    case manual
+    case simulated(source: String)
+}
+
+/// A concrete recovery step attached to an error, rendered as a button next
+/// to the message instead of leaving the user to guess.
+enum RecoveryAction {
+    case reconnectSpotify
+    case openSpotifyApp
+    case chooseSound(AgentSoundState)
+
+    var buttonLabel: String {
+        switch self {
+        case .reconnectSpotify: "Reconnect Spotify"
+        case .openSpotifyApp: "Open Spotify"
+        case .chooseSound: "Choose sound"
+        }
+    }
+}
+
 /// Single source of truth while the app is running. State mutations happen on
 /// the main queue; blocking network work (sync/sign-in) runs off-main and
 /// marshals state access through `DispatchQueue.main.sync`.
@@ -25,6 +49,9 @@ final class AppState: NSObject, ObservableObject {
     @Published var agentStatus: AgentDisplayStatus = .unknown
     @Published var agentSource: String?
     @Published var lastError: String?
+    @Published var lastErrorAction: RecoveryAction?
+    @Published var playbackTrigger: PlaybackTrigger?
+    @Published var toolLastHeard: [Tool: Date] = [:]
     @Published var syncMessage: String?
     @Published var isSyncing = false
     @Published var toolStatuses: [Tool: ToolStatus] = [:]
@@ -63,10 +90,25 @@ final class AppState: NSObject, ObservableObject {
 
     // MARK: - Display helpers
 
+    /// Playback pill. "Stopped", not "Paused" — "Paused" is what the *agent*
+    /// does, and using the same word for both was genuinely confusing.
     var stateLabel: String {
         if isPlaying { return activeState == .paused ? "Alarm" : "Playing" }
-        if doneMemory.resumePosition > 1 { return "Paused" }
+        if doneMemory.resumePosition > 1 { return "Stopped" }
         return "Ready"
+    }
+
+    /// One line for the player: who or what caused the current sound.
+    var playbackTriggerLabel: String? {
+        guard isPlaying, let trigger = playbackTrigger, let state = activeState else { return nil }
+        switch trigger {
+        case .agent(let source):
+            return "\(displayName(source)) · \(state.label)"
+        case .manual:
+            return "Manual play · \(state.label) sound"
+        case .simulated(let source):
+            return "Simulated test · \(displayName(source))"
+        }
     }
 
     var doneMemory: PlaybackMemory { data.session.memory(for: .done) }
@@ -217,11 +259,12 @@ final class AppState: NSObject, ObservableObject {
 
     /// Starts (or continues) the sound for a state. The core rule: triggering
     /// the same state while its sound is already playing does NOT restart it.
-    private func play(state: AgentSoundState, freshEvent: Bool = false, forceRestart: Bool = false) {
+    private func play(state: AgentSoundState, freshEvent: Bool = false, forceRestart: Bool = false, trigger: PlaybackTrigger = .manual) {
         var setting = data.config.sound(for: state)
         guard setting.enabled else { return }
 
         if isPlaying, activeState == state, !forceRestart {
+            playbackTrigger = trigger // latest cause, same song
             return // the music never stopped — that's the whole joke
         }
         if isPlaying, activeState != state {
@@ -242,15 +285,19 @@ final class AppState: NSObject, ObservableObject {
             isPlaying = false
         }
 
+        // Degrade paths remember exactly what went wrong plus its fix; a clean
+        // start clears any stale error.
+        var pendingIssue: (message: String, action: RecoveryAction?)?
+
         if setting.kind == .spotify {
             if setting.providerItem != nil, SpotifyTokenStore.load() != nil || SpotifyDesktop.isInstalled {
-                playSpotify(setting: setting, state: state)
+                playSpotify(setting: setting, state: state, trigger: trigger)
                 return
             }
             // No track assigned or Spotify gone: degrade like any missing sound.
-            lastError = setting.providerItem == nil
-                ? "No Spotify track assigned for \(state.label). Using Loopa Ping — pick one in the catalog."
-                : "Connect Spotify or install Spotify Desktop. Using Loopa Ping."
+            pendingIssue = setting.providerItem == nil
+                ? ("No Spotify track assigned for \(state.label) — playing Loopa Ping instead.", .chooseSound(state))
+                : ("Spotify isn't connected and the Spotify app isn't installed — playing Loopa Ping instead.", .reconnectSpotify)
             setting = SoundSetting(enabled: true, kind: .builtInPing)
         }
 
@@ -267,12 +314,13 @@ final class AppState: NSObject, ObservableObject {
             url = SoundLibrary.ensurePing()
             memory = PlaybackMemory()
             effectiveSetting = SoundSetting(enabled: true, kind: .builtInPing)
-            lastError = setting.kind == .localFolderPlaylist
-                ? "Playlist empty or missing. Using Loopa Ping — pick a folder in the soundboard."
-                : "Sound missing. Using Loopa Ping."
+            pendingIssue = setting.kind == .localFolderPlaylist
+                ? ("The \(state.label) playlist folder is empty or missing — playing Loopa Ping instead.", .chooseSound(state))
+                : ("The \(state.label) sound file is missing (moved or deleted?) — playing Loopa Ping instead.", .chooseSound(state))
         }
         guard let url else {
             lastError = "No playable sound available."
+            lastErrorAction = nil
             return
         }
 
@@ -283,7 +331,9 @@ final class AppState: NSObject, ObservableObject {
             try audio.play(url: url, from: position, volume: data.config.volume)
             isPlaying = true
             activeState = state
-            if lastError?.hasPrefix("Playback failed") == true { lastError = nil }
+            playbackTrigger = trigger
+            lastError = pendingIssue?.message
+            lastErrorAction = pendingIssue?.action
             playbackStartedAt = Date()
             playbackSegmentStartedAt = Date()
             data.session.setMemory(memory, for: state)
@@ -291,6 +341,7 @@ final class AppState: NSObject, ObservableObject {
             startTicker()
         } catch {
             lastError = "Playback failed: \(error.localizedDescription)"
+            lastErrorAction = nil
             Persistence.logEvent("error", detail: lastError)
         }
     }
@@ -298,7 +349,7 @@ final class AppState: NSObject, ObservableObject {
     /// Starts (or resumes in place) an assigned Spotify track on the desktop
     /// app, pinned on repeat. Position lives inside Spotify — pause/resume
     /// keeps it, which gives us the same no-restart semantics as local sounds.
-    private func playSpotify(setting: SoundSetting, state: AgentSoundState) {
+    private func playSpotify(setting: SoundSetting, state: AgentSoundState, trigger: PlaybackTrigger) {
         guard let item = setting.providerItem else { return }
         let uri = item.itemId
         let volume = Int(data.config.volume)
@@ -308,22 +359,33 @@ final class AppState: NSObject, ObservableObject {
                 do {
                     try await SpotifyWebAPI.shared.play(uri: uri)
                     try? await SpotifyWebAPI.shared.setVolume(volume)
-                    self.activateSpotify(item: item, state: state, web: true)
+                    self.activateSpotify(item: item, state: state, web: true, trigger: trigger)
                 } catch {
                     if SpotifyDesktop.isInstalled {
-                        self.lastError = "\(error.localizedDescription) Using Spotify Desktop fallback."
-                        self.playSpotifyDesktop(item: item, state: state, volume: volume)
+                        // Quiet fallback: the Spotify app on this Mac can still play it.
+                        Persistence.logEvent("spotify-web-fallback", detail: error.localizedDescription)
+                        self.playSpotifyDesktop(item: item, state: state, volume: volume, trigger: trigger)
                     } else {
                         self.lastError = error.localizedDescription
+                        self.lastErrorAction = Self.recovery(for: error)
                     }
                 }
             }
             return
         }
-        playSpotifyDesktop(item: item, state: state, volume: volume)
+        playSpotifyDesktop(item: item, state: state, volume: volume, trigger: trigger)
     }
 
-    private func playSpotifyDesktop(item: ProviderItem, state: AgentSoundState, volume: Int) {
+    /// The concrete fix for a Spotify failure, when Loopa knows one.
+    private static func recovery(for error: Error) -> RecoveryAction? {
+        switch error as? SpotifyAPIError {
+        case .reconnect: .reconnectSpotify
+        case .noActiveDevice: .openSpotifyApp
+        default: nil
+        }
+    }
+
+    private func playSpotifyDesktop(item: ProviderItem, state: AgentSoundState, volume: Int, trigger: PlaybackTrigger) {
         let uri = item.itemId
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let current = SpotifyDesktop.nowPlaying()
@@ -335,17 +397,19 @@ final class AppState: NSObject, ObservableObject {
             SpotifyDesktop.setVolume(volume)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.activateSpotify(item: item, state: state, web: false)
+                self.activateSpotify(item: item, state: state, web: false, trigger: trigger)
             }
         }
     }
 
-    private func activateSpotify(item: ProviderItem, state: AgentSoundState, web: Bool) {
+    private func activateSpotify(item: ProviderItem, state: AgentSoundState, web: Bool, trigger: PlaybackTrigger) {
         isPlaying = true
         spotifyActive = true
         spotifyWebActive = web
         activeState = state
+        playbackTrigger = trigger
         lastError = nil
+        lastErrorAction = nil
         playbackStartedAt = Date()
         playbackSegmentStartedAt = Date()
         currentTitle = item.title
@@ -368,9 +432,15 @@ final class AppState: NSObject, ObservableObject {
                     self.spotifyDuration = Double(now.item.durationMs ?? 0) / 1000
                     self.currentTitle = now.item.title
                     self.currentArtist = now.item.artist
+                    if self.lastError != nil { self.clearError() } // polling recovered
                     if !now.isPlaying { self.spotifyStoppedExternally() }
                 } catch {
-                    self.lastError = error.localizedDescription
+                    // Once per failure, not once per second.
+                    let message = error.localizedDescription
+                    if self.lastError != message {
+                        self.lastError = message
+                        self.lastErrorAction = Self.recovery(for: error)
+                    }
                 }
             }
             return
@@ -400,6 +470,7 @@ final class AppState: NSObject, ObservableObject {
         foldElapsedPlayTime()
         isPlaying = false
         activeState = nil
+        playbackTrigger = nil
         stopTicker()
         closePostTicketIdle(reason: "user paused in Spotify")
         Persistence.logEvent("stop", detail: "paused in Spotify")
@@ -446,6 +517,7 @@ final class AppState: NSObject, ObservableObject {
         foldElapsedPlayTime()
         isPlaying = false
         activeState = nil
+        playbackTrigger = nil
         data.session.lastStopAt = Date()
         stopTicker()
 
@@ -463,7 +535,7 @@ final class AppState: NSObject, ObservableObject {
     /// Resume/start from the widget: plays the Done sound (the main music).
     func resumeFromWidget() {
         guard !isPlaying else { return }
-        play(state: .done)
+        play(state: .done, trigger: .manual)
         Persistence.logEvent("resume", detail: "from widget")
         save()
     }
@@ -475,14 +547,86 @@ final class AppState: NSObject, ObservableObject {
             // Previewing an Off sound is a legitimate "what would this be" ask.
             setting.enabled = true
             data.config.setSound(setting, for: state)
-            play(state: state, forceRestart: true)
+            play(state: state, forceRestart: true, trigger: .manual)
             setting.enabled = false
             data.config.setSound(setting, for: state)
         } else {
-            play(state: state, forceRestart: true)
+            play(state: state, forceRestart: true, trigger: .manual)
         }
         Persistence.logEvent("preview", detail: state.rawValue)
         save()
+    }
+
+    /// A Test button's simulated completion: exercises the real playback path
+    /// end to end without recording stats or events — the numbers only ever
+    /// come from real hook traffic.
+    func simulateEvent(for tool: Tool) -> String {
+        agentStatus = .done
+        agentSource = tool.source
+        guard data.config.doneSound.enabled else {
+            return "Simulated a \(tool.displayName) completion. The Done sound is off, so real completions will count silently."
+        }
+        let alreadyPlaying = isPlaying && activeState == .done
+        play(state: .done, freshEvent: true, trigger: .simulated(source: tool.source))
+        Persistence.logEvent("simulate", detail: tool.rawValue)
+        if let issue = lastError {
+            return "Simulated a \(tool.displayName) completion. \(issue)"
+        }
+        return alreadyPlaying
+            ? "Simulated a \(tool.displayName) completion — the music keeps playing, exactly as designed."
+            : "Simulated a \(tool.displayName) completion — that's your Done sound. Nothing was recorded."
+    }
+
+    /// The specific reason a state's sound can't play as configured (nil when
+    /// healthy). This is the warning *before* the runtime ping fallback.
+    func soundIssue(for state: AgentSoundState) -> String? {
+        let setting = data.config.sound(for: state)
+        guard setting.enabled else { return nil }
+        switch setting.kind {
+        case .builtInPing, .builtInAlarm:
+            return nil
+        case .localFile:
+            guard let path = setting.filePath else { return "No file chosen — Loopa Ping will play instead." }
+            return FileManager.default.fileExists(atPath: path) ? nil
+                : "\((path as NSString).lastPathComponent) is missing (moved or deleted?) — Loopa Ping will play instead."
+        case .localFolderPlaylist:
+            guard let folder = setting.folderPath else { return "No folder chosen — Loopa Ping will play instead." }
+            guard FileManager.default.fileExists(atPath: folder) else {
+                return "The \(setting.folderLabel ?? "playlist") folder is missing — Loopa Ping will play instead."
+            }
+            return Soundboard.tracks(in: setting).isEmpty
+                ? "No audio files in \(setting.folderLabel ?? "the folder") — Loopa Ping will play instead."
+                : nil
+        case .spotify:
+            if setting.providerItem == nil { return "No Spotify track assigned — Loopa Ping will play instead." }
+            if SpotifyTokenStore.load() == nil, !SpotifyDesktop.isInstalled {
+                return "Spotify isn't connected and the Spotify app isn't installed — Loopa Ping will play instead."
+            }
+            return nil
+        case .appleMusicExperimental, .spotifyFuture:
+            return "This source isn't available — Loopa Ping will play instead."
+        }
+    }
+
+    func clearError() {
+        lastError = nil
+        lastErrorAction = nil
+    }
+
+    /// Executes the recovery step attached to an error banner.
+    func perform(_ action: RecoveryAction) {
+        switch action {
+        case .reconnectSpotify:
+            Task { await SpotifyAuthManager.shared.connect() }
+        case .openSpotifyApp:
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+                NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            }
+        case .chooseSound(let state):
+            catalogTarget = state
+            showCatalogPicker = true
+        }
+        clearError()
     }
 
     func togglePlayPause() {
@@ -659,7 +803,7 @@ final class AppState: NSObject, ObservableObject {
 
         if data.config.doneSound.enabled {
             let wasPlayingDone = isPlaying && activeState == .done
-            play(state: .done, freshEvent: true)
+            play(state: .done, freshEvent: true, trigger: .agent(source: source))
             notify("\(displayName(source)) finished. Loopa started.")
             if wasPlayingDone {
                 return "Ticket #\(tickets) counted (\(source)). The victory music never stopped."
@@ -688,7 +832,7 @@ final class AppState: NSObject, ObservableObject {
         Persistence.logEvent("work-start", detail: "source=\(source)")
 
         if data.config.workingSound.enabled {
-            play(state: .working, freshEvent: true)
+            play(state: .working, freshEvent: true, trigger: .agent(source: source))
             return "Work started (\(source)). Working sound on."
         }
         return "Work started (\(source))."
@@ -706,7 +850,7 @@ final class AppState: NSObject, ObservableObject {
         notify("\(displayName(source)) is waiting on a permission prompt.")
 
         if data.config.pausedSound.enabled {
-            play(state: .paused, freshEvent: true)
+            play(state: .paused, freshEvent: true, trigger: .agent(source: source))
             return "Permission wait started (\(source)). Paused sound on."
         }
         return "Permission wait started (\(source))."
@@ -867,6 +1011,15 @@ final class AppState: NSObject, ObservableObject {
             statuses[tool] = tool.detectStatus()
         }
         toolStatuses = statuses
+
+        // Real end-to-end verification: when did each tool's hook actually
+        // reach us? Simulated tests are never recorded, so they can't lie here.
+        var heard: [Tool: Date] = [:]
+        for event in Persistence.loadEvents() {
+            guard let tool = Tool(rawValue: event.source) else { continue }
+            if (heard[tool] ?? .distantPast) < event.occurredAt { heard[tool] = event.occurredAt }
+        }
+        toolLastHeard = heard
     }
 
     // MARK: - Account & sync
@@ -966,8 +1119,9 @@ final class AppState: NSObject, ObservableObject {
         let completions = pending.filter { EventType.normalize($0.type) == .completion }
         if !completions.isEmpty, data.config.doneSound.enabled, !isPlaying {
             agentStatus = .done
-            agentSource = EventSource.normalize(completions.last?.source)
-            play(state: .done)
+            let source = EventSource.normalize(completions.last?.source)
+            agentSource = source
+            play(state: .done, trigger: .agent(source: source))
             postTicketIdleStartedAt = Date()
         }
         save()

@@ -5,10 +5,12 @@ struct PopoverView: View {
     @EnvironmentObject var appState: AppState
 
     var body: some View {
-        if !appState.data.config.onboardingCompleted {
-            OnboardingView()
-        } else if appState.showCatalogPicker {
+        // The catalog picker must win over onboarding: its "Change" buttons
+        // appear inside the first-run flow too.
+        if appState.showCatalogPicker {
             CatalogPickerView()
+        } else if !appState.data.config.onboardingCompleted {
+            OnboardingView()
         } else {
             MainWidgetView()
         }
@@ -25,14 +27,15 @@ struct MainWidgetView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             PlayerSection()
+            // One honest banner at a time, right under the player: an error
+            // with its fix, or the single most useful setup step.
+            if let error = appState.lastError {
+                RecoveryBanner(message: error, action: appState.lastErrorAction)
+            } else if let hint = setupHint {
+                SetupHintBanner(hint: hint)
+            }
             SoundboardSection()
             volumeRow
-            if let error = appState.lastError {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Divider()
             ToolsSection(expanded: $toolsExpanded)
             statsSection
@@ -42,6 +45,31 @@ struct MainWidgetView: View {
         .padding(14)
         .frame(width: 336)
         .onAppear { appState.refreshToolStatuses() }
+    }
+
+    /// The one thing most worth doing next, or nil when setup looks healthy.
+    private var setupHint: SetupHint? {
+        if !appState.toolStatuses.values.contains(.connected) {
+            return SetupHint(message: "No agents connected — Loopa has nothing to react to yet.", actionLabel: "Connect") {
+                toolsExpanded = true
+            }
+        }
+        let config = appState.data.config
+        if !config.doneSound.enabled, !config.pausedSound.enabled, !config.workingSound.enabled {
+            return SetupHint(message: "All three sounds are off — events will count, but nothing will play.", actionLabel: "Choose") {
+                appState.catalogTarget = .done
+                appState.showCatalogPicker = true
+            }
+        }
+        for state in AgentSoundState.allCases {
+            if let issue = appState.soundIssue(for: state) {
+                return SetupHint(message: "\(state.label): \(issue)", actionLabel: "Fix") {
+                    appState.catalogTarget = state
+                    appState.showCatalogPicker = true
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Header
@@ -201,6 +229,20 @@ struct PlayerSection: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                // Why is this playing? Agent event, manual play, or a test —
+                // and while stopped, what will happen next.
+                if let triggerLabel = appState.playbackTriggerLabel {
+                    Text(triggerLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                } else if !appState.isPlaying {
+                    Text(appState.data.config.doneSound.enabled
+                         ? "Plays when an agent finishes"
+                         : "Done sound is off")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
             .frame(maxWidth: .infinity)
             scrubber
@@ -355,5 +397,70 @@ struct StatePill: View {
             .padding(.vertical, 3)
             .background(tint.opacity(0.15), in: Capsule())
             .foregroundStyle(tint)
+    }
+}
+
+// MARK: - Banners
+
+struct SetupHint {
+    let message: String
+    let actionLabel: String
+    let action: () -> Void
+}
+
+/// An error with its fix attached. Dismissable; specific by construction.
+struct RecoveryBanner: View {
+    @EnvironmentObject var appState: AppState
+    let message: String
+    let action: RecoveryAction?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let action {
+                Button(action.buttonLabel) { appState.perform(action) }
+                    .controlSize(.mini)
+            }
+            Button {
+                appState.clearError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The single most useful next setup step. Disappears when the state is fixed.
+struct SetupHintBanner: View {
+    let hint: SetupHint
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(hint.message)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(hint.actionLabel, action: hint.action)
+                .controlSize(.mini)
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
     }
 }
