@@ -22,6 +22,7 @@ struct MainWidgetView: View {
     @EnvironmentObject var appState: AppState
     @State private var toolsExpanded = false
     @State private var accountExpanded = false
+    @State private var aboutExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -40,6 +41,7 @@ struct MainWidgetView: View {
             ToolsSection(expanded: $toolsExpanded)
             statsSection
             AccountSection(expanded: $accountExpanded)
+            AboutSection(expanded: $aboutExpanded)
             footer
         }
         .padding(14)

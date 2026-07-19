@@ -25,7 +25,16 @@ swift build -c release
 ./scripts/package-dmg.sh --publish   # + copies it to web/public/downloads/ → live homepage button
 ```
 
-`VERSION` is the single version source (DMG name, bundle version, `loopa version`). Unsigned dev builds are labeled honestly; set `CODESIGN_IDENTITY` to sign. The public website never mentions cloning this repo — its download story is the homepage DMG button (or a visibly disabled one in dev).
+`VERSION` is the single version source: it stamps the bundle and DMG name, and `build-app.sh` fails if the compiled fallback in `LoopaVersion.swift` drifts from it. Bundles get a real build number (git commit count), a generated app icon (drawn at build time by `scripts/make-icon.swift` — no binary assets in the repo), and honest build-kind metadata the app shows in **About Loopa** (version, unsigned-vs-signed, Launch at Login, a manual GitHub update check).
+
+Signing and notarization are optional and env-driven — no credentials in the repo:
+
+```sh
+CODESIGN_IDENTITY="Developer ID Application: …" ./scripts/package-dmg.sh          # signed
+CODESIGN_IDENTITY="…" NOTARY_PROFILE=<notarytool-profile> ./scripts/package-dmg.sh # + notarized (fails hard unless Apple says Accepted)
+```
+
+The public website never mentions cloning this repo — its download story is the homepage DMG button and `/download` setup guide (both honestly disabled when no build is published).
 
 ## The Agent Soundboard
 

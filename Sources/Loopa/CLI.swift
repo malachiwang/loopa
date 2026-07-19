@@ -17,7 +17,7 @@ enum CLI {
             printHelp()
             exit(0)
         case "version", "--version":
-            print("loopa 0.7.0")
+            print("loopa \(LoopaVersion.current)")
             exit(0)
         case "trigger":
             trigger(Array(args.dropFirst()))

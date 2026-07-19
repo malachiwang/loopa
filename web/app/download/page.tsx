@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { findDmg } from "../../lib/dmg";
+import { findDmg, formatDmgSize } from "../../lib/dmg";
 import { Panel, Pill } from "../../components/ui";
 
 export const dynamic = "force-dynamic";
@@ -22,22 +22,34 @@ export default function DownloadPage() {
 
       <Panel>
         {dmg ? (
-          <p className="row" style={{ margin: 0 }}>
-            <a className="cta" href={dmg.href} download>
-              Download Loopa.dmg
-            </a>
-            <Pill>Version {dmg.version}</Pill>
-            <span className="faint small">macOS 13+ · Apple Silicon or Intel · no account needed</span>
-          </p>
+          <>
+            <p className="row" style={{ margin: 0 }}>
+              <a className="cta" href={dmg.href} download>
+                Download Loopa {dmg.version}
+              </a>
+              <Pill>{formatDmgSize(dmg.sizeBytes)}</Pill>
+              <span className="faint small">
+                Built {new Date(dmg.modifiedAt).toLocaleDateString()} · macOS 13+ · Apple Silicon or Intel
+              </span>
+            </p>
+            <p className="faint small" style={{ margin: "0.6rem 0 0" }}>
+              No account needed. This is an unsigned development build — macOS will ask once before the
+              first open (right-click → Open).
+            </p>
+          </>
         ) : (
-          <p className="row" style={{ margin: 0 }}>
-            <span className="cta secondary" style={{ cursor: "default", opacity: 0.55 }}>
-              Download unavailable in dev
-            </span>
-            <span className="faint small">
-              Package one locally: <code>./scripts/package-dmg.sh --publish</code>
-            </span>
-          </p>
+          <>
+            <p className="row" style={{ margin: 0 }}>
+              <span className="pill">No build published yet</span>
+              <span className="muted small">
+                There&apos;s no downloadable Loopa build on this server right now — nothing to pretend otherwise about.
+              </span>
+            </p>
+            <p className="faint small" style={{ margin: "0.6rem 0 0" }}>
+              Everything below still applies once a build lands here. Running the site yourself?{" "}
+              <code>./scripts/package-dmg.sh --publish</code> makes this button real.
+            </p>
+          </>
         )}
       </Panel>
 
@@ -108,6 +120,33 @@ export default function DownloadPage() {
           Loopa never uploads code, prompts, file paths, or anything about what you built. Signed
           out, it makes zero network requests. <Link href="/privacy">The whole policy</Link> is short.
         </p>
+      </Panel>
+
+      <h2>Updates</h2>
+      <Panel>
+        <p className="muted small" style={{ margin: 0 }}>
+          Updates are manual for now, and Loopa says so instead of pretending. Inside the widget,{" "}
+          <strong>About Loopa → Check for updates</strong> asks the project&apos;s GitHub releases feed —
+          only when you click it, never in the background. New builds also land right here on this
+          page. Your installed version is always visible in the same About section.
+        </p>
+      </Panel>
+
+      <h2>Uninstall</h2>
+      <Panel>
+        <ol className="steps" style={{ margin: 0 }}>
+          <li>
+            In the widget, open <strong>Connected agents</strong> and hit Uninstall on anything
+            connected — that removes only Loopa&apos;s entries from the agent configs (a backup is saved
+            either way).
+          </li>
+          <li>Quit Loopa from the widget footer, then drag Loopa.app to the Trash.</li>
+          <li>
+            Local stats and settings live in <code>~/Library/Application Support/Loopa</code> —
+            delete the folder if you want nothing left. If you connected Spotify, Disconnect in the
+            catalog picker removes its authorization from your Keychain.
+          </li>
+        </ol>
       </Panel>
 
       <h2>Then what?</h2>
