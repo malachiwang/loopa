@@ -14,6 +14,16 @@ enum SpotifyAPIError: LocalizedError {
         case .message(let text): text
         }
     }
+
+    /// Stable, token-free category for diagnostics and the events log.
+    var diagnosticCategory: String {
+        switch self {
+        case .reconnect: "reconnect-required"
+        case .premiumRequired: "premium-required"
+        case .noActiveDevice: "no-active-device"
+        case .message: "request-failed"
+        }
+    }
 }
 
 struct SpotifyProfile { let displayName: String?; let product: String? }

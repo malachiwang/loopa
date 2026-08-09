@@ -101,15 +101,17 @@ enum CLI {
         let source = EventSource.normalize(
             value(of: "--source", in: rest) ?? EventSource.defaultSource(forEvent: event)
         )
-        let type = EventType.normalize(value(of: "--type", in: rest))
+        guard let type = EventType.parse(value(of: "--type", in: rest)) else {
+            fail("Unknown --type '\(value(of: "--type", in: rest) ?? "")'. Expected: completion, work_start, permission_wait_start, permission_wait_end, work_end.", code: 64)
+        }
         if let reply = LoopaIPC.send(["command": "trigger", "event": event, "source": source, "type": type.rawValue]) {
             print(reply["message"] as? String ?? "Triggered.")
-            exit(0)
+            exit((reply["ok"] as? Bool) == false ? 1 : 0)
         }
         Persistence.recordPendingTrigger(event: event, source: source, type: type.rawValue)
         if type == .completion {
             print("Loopa isn't running — this \(source) completion was recorded as pending.")
-            print("Open Loopa (run `loopa` with no arguments, or open Loopa.app) to count it and start the victory sound.")
+            print("Open Loopa (open Loopa.app, or run `loopa` with no arguments) to count it; recent completions also start the victory sound.")
         } else {
             print("Loopa isn't running — the \(source) \(type.rawValue) signal was recorded (no idle timing while closed).")
         }

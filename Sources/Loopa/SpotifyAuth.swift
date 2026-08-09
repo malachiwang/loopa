@@ -10,6 +10,15 @@ struct SpotifyTokens: Codable {
     var expiresAt: Date
 }
 
+/// Spotify's token endpoint rejected the grant itself (4xx): a revoked
+/// refresh token or a misconfigured client. Distinct from network trouble so
+/// callers know when the stored authorization is genuinely dead.
+struct SpotifyTokenExchangeRejected: LocalizedError {
+    var errorDescription: String? {
+        "Spotify rejected the authorization — reconnect Spotify. (If this is a development build, also check the Client ID and callback registration.)"
+    }
+}
+
 enum SpotifyTokenStore {
     private static let service = "dev.loopa.spotify"
     private static let account = "oauth-tokens"
@@ -79,6 +88,10 @@ final class SpotifyAuthManager: NSObject, ObservableObject {
     }
 
     private var tokens = SpotifyTokenStore.load()
+    /// Single in-flight refresh. Spotify rotates refresh tokens, so two
+    /// concurrent refreshes (playback + the 1s poll, say) could invalidate
+    /// each other — every caller awaits the same exchange instead.
+    private var refreshTask: Task<SpotifyTokens, Error>?
 
     override private init() {
         developmentClientID = UserDefaults.standard.string(forKey: "spotify.developmentClientID") ?? ""
@@ -97,6 +110,7 @@ final class SpotifyAuthManager: NSObject, ObservableObject {
     }
 
     func connect() async {
+        guard !connecting else { return }
         guard let clientID else {
             statusMessage = "This development build needs a Spotify Client ID below. No client secret is required."
             return
@@ -151,6 +165,8 @@ final class SpotifyAuthManager: NSObject, ObservableObject {
 
     func disconnect() {
         tokens = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         SpotifyTokenStore.delete()
         connected = false
         accountName = nil
@@ -159,22 +175,63 @@ final class SpotifyAuthManager: NSObject, ObservableObject {
     }
 
     func validAccessToken() async throws -> String {
-        guard var token = tokens else { throw SpotifyAPIError.reconnect }
-        if token.expiresAt.timeIntervalSinceNow < 60 {
-            guard let clientID, !token.refreshToken.isEmpty else { throw SpotifyAPIError.reconnect }
-            token = try await exchangeToken(parameters: [
-                "grant_type": "refresh_token", "refresh_token": token.refreshToken, "client_id": clientID,
-            ], existingRefreshToken: token.refreshToken)
-            tokens = token
-            try SpotifyTokenStore.save(token)
-            connected = true
+        guard let token = tokens else { throw SpotifyAPIError.reconnect }
+        if token.expiresAt.timeIntervalSinceNow >= 60 {
+            return token.accessToken
         }
-        return token.accessToken
+        guard let clientID, !token.refreshToken.isEmpty else { throw SpotifyAPIError.reconnect }
+        let task: Task<SpotifyTokens, Error>
+        if let existing = refreshTask {
+            task = existing
+        } else {
+            task = Task { [refreshToken = token.refreshToken] in
+                try await self.exchangeToken(parameters: [
+                    "grant_type": "refresh_token", "refresh_token": refreshToken, "client_id": clientID,
+                ], existingRefreshToken: refreshToken)
+            }
+            refreshTask = task
+        }
+        defer { if refreshTask == task { refreshTask = nil } }
+        do {
+            let refreshed = try await task.value
+            // Disconnect may have raced the refresh — a finished exchange must
+            // not resurrect a connection the user just tore down.
+            guard tokens != nil else { throw SpotifyAPIError.reconnect }
+            tokens = refreshed
+            try SpotifyTokenStore.save(refreshed)
+            connected = true
+            return refreshed.accessToken
+        } catch let error as SpotifyTokenExchangeRejected {
+            // Spotify explicitly rejected the refresh token (revoked/expired).
+            // Keeping it would retry forever; drop to a clean reconnect state.
+            _ = error
+            tokens = nil
+            SpotifyTokenStore.delete()
+            markReconnectNeeded()
+            throw SpotifyAPIError.reconnect
+        }
     }
 
     func markReconnectNeeded() {
         connected = false
         statusMessage = "Spotify authorization expired. Reconnect Spotify."
+    }
+
+    /// One safe line for diagnostics and the picker: authorization state and
+    /// playback capability. Never tokens.
+    var readinessSummary: String {
+        if connecting { return "Connecting" }
+        if !connected {
+            return SpotifyDesktop.isInstalled
+                ? "Not connected · desktop app installed"
+                : "Not connected"
+        }
+        var parts = ["Authorized"]
+        if let product {
+            parts.append(product.lowercased() == "premium" ? "Premium" : "\(product.capitalized) — Web playback needs Premium")
+        }
+        parts.append(SpotifyDesktop.isInstalled ? "desktop app installed" : "desktop app not installed")
+        return parts.joined(separator: " · ")
     }
 
     func refreshProfile() async throws {
@@ -192,6 +249,13 @@ final class SpotifyAuthManager: NSObject, ObservableObject {
         request.httpBody = body.percentEncodedQuery?.data(using: .utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
+            // 4xx = Spotify rejected the grant itself (revoked refresh token,
+            // bad client ID); a transient 5xx/network error is different and
+            // must not cost the user their stored authorization.
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if 400..<500 ~= status {
+                throw SpotifyTokenExchangeRejected()
+            }
             throw SpotifyAPIError.message("Spotify token exchange failed. Check the Client ID and callback URL registration.")
         }
         struct Response: Decodable { let access_token: String; let refresh_token: String?; let expires_in: Int }

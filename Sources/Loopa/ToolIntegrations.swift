@@ -89,6 +89,7 @@ enum Tool: String, CaseIterable {
 enum ToolStatus: Equatable {
     case connected
     case notConnected
+    case notInstalled
     case stalePath
     case manualSetup
     case experimental
@@ -98,10 +99,11 @@ enum ToolStatus: Equatable {
         switch self {
         case .connected: "Connected"
         case .notConnected: "Not connected"
-        case .stalePath: "Needs update"
-        case .manualSetup: "Setup needed"
+        case .notInstalled: "Not found"
+        case .stalePath: "Needs repair"
+        case .manualSetup: "Manual setup"
         case .experimental: "Experimental"
-        case .invalidConfig: "Invalid config"
+        case .invalidConfig: "Config error"
         }
     }
 }
@@ -127,6 +129,28 @@ enum IntegrationPaths {
     static var quotedExecutablePath: String {
         let path = executablePath
         return path.contains(" ") ? "\"\(path)\"" : path
+    }
+
+    /// Best-effort "is this tool even on this Mac" check: its config
+    /// directory, or its binary in the places CLIs actually land. GUI apps
+    /// see a minimal PATH, so this is a directory scan, not `which`. False
+    /// negatives are possible — callers must still allow connecting anyway.
+    static func toolPresent(binaryNames: [String], configDirs: [String]) -> Bool {
+        let fm = FileManager.default
+        for dir in configDirs where fm.fileExists(atPath: home + "/" + dir) {
+            return true
+        }
+        let binDirs = [
+            "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin",
+            home + "/.local/bin", home + "/bin", home + "/.bun/bin",
+            home + "/.npm-global/bin", home + "/.volta/bin", home + "/.claude/local",
+        ]
+        for dir in binDirs {
+            for name in binaryNames where fm.isExecutableFile(atPath: dir + "/" + name) {
+                return true
+            }
+        }
+        return false
     }
 
     static func backup(_ path: String) throws -> String {
@@ -181,10 +205,17 @@ enum ClaudeIntegration {
         cmd.contains("loopa") && cmd.contains("trigger")
     }
 
+    /// The tool exists on this Mac but Loopa's hooks aren't in its config —
+    /// or the tool itself isn't detectable at all.
+    private static func absentStatus() -> ToolStatus {
+        IntegrationPaths.toolPresent(binaryNames: ["claude"], configDirs: [".claude"])
+            ? .notConnected : .notInstalled
+    }
+
     static func status() -> ToolStatus {
         let path = IntegrationPaths.claudeSettingsPath
         guard let raw = try? Data(contentsOf: URL(fileURLWithPath: path)), !raw.isEmpty else {
-            return .notConnected
+            return absentStatus()
         }
         guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any] else {
@@ -369,7 +400,8 @@ enum CodexIntegration {
 
     static func status() -> ToolStatus {
         guard let text = try? String(contentsOfFile: IntegrationPaths.codexConfigPath, encoding: .utf8) else {
-            return .notConnected
+            return IntegrationPaths.toolPresent(binaryNames: ["codex"], configDirs: [".codex"])
+                ? .notConnected : .notInstalled
         }
         guard let line = text.components(separatedBy: "\n").first(where: isNotifyLine) else {
             return .notConnected
@@ -464,6 +496,10 @@ enum WrapperIntegration {
             for line in text.components(separatedBy: "\n") where line.contains(needle) {
                 return line.contains(IntegrationPaths.executablePath) ? .connected : .stalePath
             }
+        }
+        if tool == .gemini,
+           !IntegrationPaths.toolPresent(binaryNames: ["gemini"], configDirs: [".gemini"]) {
+            return .notInstalled
         }
         return fallback
     }

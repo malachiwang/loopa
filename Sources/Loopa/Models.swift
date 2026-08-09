@@ -99,9 +99,12 @@ enum EventType: String, Codable {
     case playbackStart = "playback_start"
     case playbackStop = "playback_stop"
 
-    static func normalize(_ raw: String?) -> EventType {
-        guard let raw else { return .completion }
-        return EventType(rawValue: raw.lowercased()) ?? .completion
+    /// Absent means completion (v0.1 hooks sent no type). A present-but-
+    /// unknown type returns nil: malformed events must fail safely instead of
+    /// being counted as finished tickets.
+    static func parse(_ raw: String?) -> EventType? {
+        guard let raw, !raw.isEmpty else { return .completion }
+        return EventType(rawValue: raw.lowercased())
     }
 }
 

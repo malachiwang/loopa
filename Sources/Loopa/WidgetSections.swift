@@ -1,39 +1,7 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Connected agents
-
-struct ToolsSection: View {
-    @EnvironmentObject var appState: AppState
-    @Binding var expanded: Bool
-
-    var body: some View {
-        ExpandableSection(expanded: $expanded) {
-            HStack {
-                Label("Connected agents", systemImage: "link")
-                    .font(.callout.weight(.medium))
-                Spacer()
-                Text(connectedSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-        } content: {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Tool.widgetTools, id: \.rawValue) { tool in
-                    ToolCard(tool: tool)
-                }
-            }
-        }
-        .onChange(of: expanded) { isOpen in
-            if isOpen { appState.refreshToolStatuses() }
-        }
-    }
-
-    private var connectedSummary: String {
-        let connected = appState.toolStatuses.values.filter { $0 == .connected }.count
-        return connected > 0 ? "\(connected) connected" : ""
-    }
-}
+// MARK: - Agent rows (Settings → Agents)
 
 struct ToolCard: View {
     @EnvironmentObject var appState: AppState
@@ -45,6 +13,10 @@ struct ToolCard: View {
         appState.toolStatuses[tool] ?? .notConnected
     }
 
+    private var heard: Date? {
+        appState.toolLastHeard[tool]
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -53,28 +25,48 @@ struct ToolCard: View {
                     transaction.disablesAnimations = true
                     withTransaction(transaction) { showDetails.toggle() }
                 } label: {
-                    HStack {
+                    HStack(spacing: 6) {
                         Image(systemName: showDetails ? "chevron.down" : "chevron.right")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                         Text(tool.displayName)
                             .font(.callout.weight(.medium))
                         Spacer()
-                        StatePill(label: status.label, tint: statusTint)
+                        // Real traffic is the proof, so it lives on the row:
+                        // a hook that has actually reached Loopa shows when.
+                        if status == .connected, let heard {
+                            Text("heard \(Format.relative(heard))")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        rowStatus
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 // One-click primary action right on the collapsed row.
-                if status != .connected {
+                if tool.canAutoInstall, status == .notConnected || status == .invalidConfig {
+                    Button("Connect") { runInstall() }
+                        .controlSize(.small)
+                } else if status == .stalePath {
                     if tool.canAutoInstall {
-                        Button(status == .stalePath ? "Update" : "Connect") { runInstall() }
+                        Button("Repair") { runInstall() }
                             .controlSize(.small)
                     } else {
                         Button("Copy setup") { copySnippet() }
                             .controlSize(.small)
                     }
+                } else if !tool.canAutoInstall, status == .manualSetup || status == .experimental {
+                    Button("Copy setup") { copySnippet() }
+                        .controlSize(.small)
                 }
+            }
+
+            if let caption = rowCaption {
+                Text(caption)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if showDetails {
@@ -83,19 +75,11 @@ struct ToolCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                // Config on disk is one thing; a hook that actually reached us
-                // is proof. Show which of the two we have.
-                if status == .connected || status == .stalePath {
-                    if let heard = appState.toolLastHeard[tool] {
-                        Label("Last heard \(Format.relative(heard))", systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                    } else {
-                        Label("Hooks installed, but Loopa hasn't heard from \(tool.displayName) yet. Run any prompt to confirm.", systemImage: "clock")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                if status == .notInstalled {
+                    Text("Loopa didn't find \(tool.displayName) on this Mac. Install it first — or, if it lives somewhere unusual, connecting still works.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(spacing: 6) {
@@ -145,15 +129,41 @@ struct ToolCard: View {
                 }
             }
         }
-        .padding(8)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 2)
     }
 
-    private var statusTint: Color {
+    /// Pills only where they carry meaning: verified green, attention orange.
+    /// Everything routine is quiet text — no badge soup.
+    @ViewBuilder
+    private var rowStatus: some View {
         switch status {
-        case .connected: return .green
-        case .invalidConfig: return .red
-        case .notConnected, .stalePath, .manualSetup, .experimental: return .secondary
+        case .connected:
+            if heard != nil {
+                StatePill(label: "Connected", tint: .green)
+            } else {
+                StatePill(label: "Installed", tint: .secondary)
+            }
+        case .stalePath, .invalidConfig:
+            StatePill(label: status.label, tint: .signal)
+        case .notConnected, .notInstalled, .manualSetup, .experimental:
+            Text(status.label)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    /// The one-line explanation for any state that needs one; nil when the
+    /// row speaks for itself.
+    private var rowCaption: String? {
+        switch status {
+        case .connected where heard == nil:
+            return "Hooks installed — waiting for the first real \(tool.displayName) event to confirm."
+        case .stalePath:
+            return "The hook points at an old Loopa binary. Repair fixes it in place."
+        case .invalidConfig:
+            return "\(tool.displayName)'s config file isn't valid — Loopa won't touch it. Fix the file, then Connect."
+        default:
+            return nil
         }
     }
 
@@ -163,6 +173,7 @@ struct ToolCard: View {
         } catch {
             feedback = error.localizedDescription
         }
+        showDetails = true // the result must be visible, not tucked away
         appState.refreshToolStatuses()
     }
 
@@ -183,115 +194,5 @@ struct ToolCard: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(tool.snippet, forType: .string)
         feedback = "Copied. \(tool.snippetInstructions)"
-    }
-}
-
-// MARK: - Account & website handoff
-
-struct AccountSection: View {
-    @EnvironmentObject var appState: AppState
-    @Binding var expanded: Bool
-    @State private var serverField = "http://localhost:3000"
-    @State private var tokenField = ""
-    @State private var busy = false
-    @State private var feedback: String?
-
-    var body: some View {
-        ExpandableSection(expanded: $expanded) {
-            HStack {
-                Label("Account", systemImage: "person.crop.circle")
-                    .font(.callout.weight(.medium))
-                Spacer()
-                Text(summary)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-        } content: {
-            VStack(alignment: .leading, spacing: 8) {
-                if let account = appState.data.config.account {
-                    signedInBody(account)
-                } else {
-                    signedOutBody
-                }
-                if let message = appState.syncMessage ?? feedback {
-                    Text(message)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private var summary: String {
-        if appState.isSyncing { return "Syncing…" }
-        if let account = appState.data.config.account { return "@\(account.username)" }
-        return "Signed out"
-    }
-
-    private func signedInBody(_ account: AccountInfo) -> some View {
-        let tickets = appState.todayStats().tickets
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Signed in as @\(account.username)")
-                .font(.caption.weight(.medium))
-            Text(tickets > 0
-                 ? "You completed \(tickets) run\(tickets == 1 ? "" : "s") today. Want to see the damage?"
-                 : "Stats, badges, and leaderboards live on the dashboard.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Open Dashboard") { openDashboard(account) }
-                Button("Sync now") { runSync() }
-                    .disabled(appState.isSyncing)
-                Button("Sign out") { appState.signOut() }
-            }
-            .controlSize(.small)
-        }
-    }
-
-    private var signedOutBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Optional. Want gremlin stats, badges, and leaderboards? Sign in — otherwise everything stays local.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Server", text: $serverField)
-                .textFieldStyle(.roundedBorder)
-                .font(.caption)
-            TextField("Token (from the website's Settings page)", text: $tokenField)
-                .textFieldStyle(.roundedBorder)
-                .font(.caption)
-            Button(busy ? "Signing in…" : "Sign in") { runSignIn() }
-                .controlSize(.small)
-                .disabled(busy || tokenField.isEmpty)
-        }
-    }
-
-    private func openDashboard(_ account: AccountInfo) {
-        if let url = URL(string: account.serverURL + "/dashboard") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func runSignIn() {
-        busy = true
-        feedback = nil
-        let server = serverField
-        let token = tokenField
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = appState.signInBlocking(server: server, token: token)
-            DispatchQueue.main.async {
-                busy = false
-                feedback = result["message"] as? String
-                if (result["ok"] as? Bool) == true { tokenField = "" }
-            }
-        }
-    }
-
-    private func runSync() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = appState.syncNowBlocking()
-        }
     }
 }

@@ -1,33 +1,28 @@
 import AppKit
 import Combine
-import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
+    private var statusMenu: StatusMenuController!
     private var appState: AppState!
+    private var settings: SettingsWindowController?
     private let server = SocketServer()
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.makeMainMenu(delegate: self)
         appState = AppState()
-
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = statusItem.button {
-            button.image = Self.icon(playing: appState.isPlaying)
-            button.action = #selector(togglePopover)
-            button.target = self
-            button.toolTip = "Loopa — reverse Strava for engineers"
+        statusMenu = StatusMenuController(appState: appState) { [weak self] tab in
+            self?.openSettings(tab: tab)
         }
 
-        let hostingController = NSHostingController(
-            rootView: PopoverView().environmentObject(appState!)
-        )
-        hostingController.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = hostingController
-        popover.behavior = .transient
-        popover.animates = false
+        // An ordinary status item: template icon, and the native menu opens
+        // on any click — no action handler, no popover, nothing custom.
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = Self.icon(playing: appState.isPlaying)
+        statusItem.button?.toolTip = "Loopa — reverse Strava for engineers"
+        statusItem.menu = statusMenu.menu
 
         appState.$isPlaying
             .receive(on: DispatchQueue.main)
@@ -36,19 +31,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        server.start(path: Persistence.socketURL.path) { [weak self] request in
+        // A second launch (bare binary or `open Loopa.app`) reveals the app
+        // by opening its menu at the status item. Async on purpose: menu
+        // tracking blocks, and the IPC reply must go out first.
+        appState.onReveal = { [weak self] in
+            DispatchQueue.main.async { self?.revealMenu() }
+        }
+        // Configuration lives in a real Settings window; every "open
+        // settings" affordance routes through here.
+        appState.openSettings = { [weak self] tab in self?.openSettings(tab: tab) }
+        // Honest visibility answer for diagnostics: a full menu bar (or a
+        // full-screen space) can hide the status item while Loopa still runs.
+        appState.isStatusItemVisible = { [weak self] in
+            self?.statusItem?.button?.window?.occlusionState.contains(.visible) == true
+        }
+
+        let listening = server.start(path: Persistence.socketURL.path) { [weak self] request in
             guard let state = self?.appState else {
                 return ["ok": false, "message": "Loopa is still starting up."]
             }
             return state.handleIPC(request)
         }
-        Persistence.logEvent("app-launched")
+        if !listening {
+            appState.reportIPCFailure()
+        }
+        // Only after the socket is live: anything hooks recorded while Loopa
+        // was closed (or between processes) gets counted exactly once here.
+        appState.applyPendingTriggers()
+        Persistence.logEvent("app-launched", detail: listening ? nil : "IPC socket failed")
 
-        // First run: open the widget so onboarding is the first thing seen.
+        // Waking from sleep can strand state: recheck hooks and drain any
+        // trigger that raced the sleep window.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.appState.handleWake()
+        }
+
+        // First run: open Settings on the Agents pane — connecting an agent
+        // is the one step Loopa can't default for the user. The menu-bar menu
+        // needs no tour.
         if appState.data.config.onboardingCompleted == false {
+            appState.completeOnboarding()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                guard let self, !self.popover.isShown else { return }
-                self.showPopover()
+                self?.openSettings(tab: .agents)
             }
         }
     }
@@ -58,6 +84,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server.stop()
     }
 
+    /// Launch Services routes a re-open of the packaged app here instead of
+    /// starting a second process — pop the menu so the user finds Loopa.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.revealMenu() }
+        return false
+    }
+
+    // MARK: - Main menu (key equivalents)
+
+    /// An accessory app shows no menu bar of its own, but a main menu still
+    /// routes key equivalents to whichever Loopa window is key: ⌘, opens
+    /// Settings, ⌘W closes it, ⌘Q quits, and the Edit menu gives every text
+    /// field working ⌘C/⌘V/⌘A — table stakes for native text entry.
+    private static func makeMainMenu(delegate: AppDelegate) -> NSMenu {
+        let main = NSMenu()
+
+        let appMenu = NSMenu()
+        let about = NSMenuItem(title: "About Loopa", action: #selector(showAbout), keyEquivalent: "")
+        about.target = delegate
+        appMenu.addItem(about)
+        appMenu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = delegate
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit Loopa", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        let appItem = NSMenuItem()
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        edit.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        edit.addItem(.separator())
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let window = NSMenu(title: "Window")
+        window.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        let windowItem = NSMenuItem()
+        windowItem.submenu = window
+        main.addItem(windowItem)
+
+        return main
+    }
+
+    @objc private func showAbout() {
+        openSettings(tab: .about)
+    }
+
+    @objc private func showSettings() {
+        openSettings(tab: nil)
+    }
+
+    private func openSettings(tab: SettingsTab?) {
+        if settings == nil { settings = SettingsWindowController(appState: appState) }
+        settings?.show(tab: tab)
+    }
+
+    // MARK: - Status item
+
     private static func icon(playing: Bool) -> NSImage? {
         let name = playing ? "waveform" : "music.note"
         let image = NSImage(systemSymbolName: name, accessibilityDescription: "Loopa")
@@ -65,18 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
-    private func showPopover() {
-        guard let button = statusItem.button else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    }
-
-    /// Native NSPopover owns transient/outside-click dismissal. The status
-    /// item action only performs the standard shown/hidden toggle.
-    @objc private func togglePopover() {
-        if popover.isShown {
-            popover.performClose(statusItem.button)
-        } else {
-            showPopover()
-        }
+    /// Opens the status-item menu programmatically — the "here I am" gesture
+    /// for duplicate launches and dock-less re-opens.
+    private func revealMenu() {
+        statusItem?.button?.performClick(nil)
     }
 }

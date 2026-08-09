@@ -59,11 +59,18 @@ final class SocketServer {
     /// `handler` is invoked on the socket queue; it is responsible for hopping
     /// to the main queue for state access (blocking work like sync must stay
     /// off main, so the hop can't happen here).
-    func start(path: String, handler: @escaping ([String: Any]) -> [String: Any]) {
+    ///
+    /// Returns false when the socket could not be created — the caller must
+    /// surface that, because without it agent hooks cannot reach the app.
+    @discardableResult
+    func start(path: String, handler: @escaping ([String: Any]) -> [String: Any]) -> Bool {
         self.handler = handler
+        // Safe to clear unconditionally: the process-level flock in main.swift
+        // guarantees no other live Loopa owns this path, so anything here is
+        // a leftover from a crash.
         unlink(path)
         listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard listenFD >= 0 else { return }
+        guard listenFD >= 0 else { return false }
         IPCIO.disableSigpipe(listenFD)
         var addr = IPCIO.unixAddress(path: path)
         let len = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -75,9 +82,10 @@ final class SocketServer {
         guard bound, Darwin.listen(listenFD, 8) == 0 else {
             close(listenFD)
             listenFD = -1
-            return
+            return false
         }
         queue.async { [weak self] in self?.acceptLoop() }
+        return true
     }
 
     private func acceptLoop() {

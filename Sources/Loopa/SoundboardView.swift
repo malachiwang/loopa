@@ -1,24 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The Agent Soundboard: one row per agent state (Done / Paused / Working),
-/// each showing what's assigned, where it comes from, whether it's currently
-/// usable, and how to test or change it.
-struct SoundboardSection: View {
-    @EnvironmentObject var appState: AppState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Agent Soundboard")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ForEach(AgentSoundState.allCases, id: \.rawValue) { state in
-                SoundRow(state: state)
-            }
-        }
-    }
-}
-
 struct SoundRow: View {
     @EnvironmentObject var appState: AppState
     let state: AgentSoundState
@@ -33,16 +15,26 @@ struct SoundRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            // On/off is a first-class control, not a hidden context menu.
+            Toggle("", isOn: Binding(
+                get: { setting.enabled },
+                set: { on in appState.updateSound(for: state) { $0.enabled = on } }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .help(setting.enabled ? "Turn the \(state.label) sound off" : "Turn the \(state.label) sound on")
             Text(state.label)
                 .font(.caption.weight(.medium))
-                .frame(width: 52, alignment: .leading)
+                .foregroundStyle(setting.enabled ? .primary : .secondary)
+                .frame(width: 48, alignment: .leading)
             if let issue {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.signal)
                     .help(issue)
             }
-            Text(Soundboard.summary(for: setting))
+            Text(summaryText)
                 .font(.caption)
                 .foregroundStyle(setting.enabled ? .secondary : .tertiary)
                 .lineLimit(1)
@@ -56,24 +48,28 @@ struct SoundRow: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("Test the \(state.label) sound now")
-            Button("Change") {
-                appState.catalogTarget = state
-                appState.showCatalogPicker = true
+            .help("Test the \(state.label) sound now — nothing is recorded")
+            Button("Change…") {
+                appState.openSoundPicker(for: state)
             }
             .buttonStyle(.plain)
             .font(.caption.weight(.medium))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Color.signal)
             .help("Choose the \(state.label) sound or music")
         }
         .contextMenu {
-            Button(setting.enabled ? "Turn off" : "Turn on") {
-                appState.updateSound(for: state) { $0.enabled.toggle() }
-            }
             Button("Reset to Loopa Ping") {
                 appState.setSoundKind(.builtInPing, for: state)
             }
         }
+    }
+
+    /// With the toggle carrying on/off, the summary can keep saying what the
+    /// sound *is* even while it's off.
+    private var summaryText: String {
+        var enabled = setting
+        enabled.enabled = true
+        return Soundboard.summary(for: enabled)
     }
 
     private var sourceDescription: String {

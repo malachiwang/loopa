@@ -105,131 +105,56 @@ final class UpdateChecker: ObservableObject {
     }
 }
 
-// MARK: - About section
+// MARK: - Diagnostics
 
-/// The compact "who am I, am I current, is this build trustworthy" corner:
-/// version + build kind, Launch at Login, a manual update check, links to the
-/// setup guide and privacy policy when a server is known, and copyable
-/// diagnostics that are safe by construction.
-struct AboutSection: View {
-    @EnvironmentObject var appState: AppState
-    @Binding var expanded: Bool
-    @StateObject private var launch = LaunchAtLogin()
-    @StateObject private var updates = UpdateChecker()
-    @State private var copied = false
-
-    var body: some View {
-        ExpandableSection(expanded: $expanded) {
-            HStack {
-                Label("About Loopa", systemImage: "info.circle")
-                    .font(.callout.weight(.medium))
-                Spacer()
-                Text("v\(LoopaVersion.current)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-            }
-        } content: {
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LoopaVersion.displayLine)
-                        .font(.caption.weight(.medium))
-                    Text(LoopaVersion.buildKindLabel)
-                        .font(.caption2)
-                        .foregroundStyle(LoopaVersion.isSignedBuild ? Color.secondary : Color.orange)
-                    if LoopaVersion.isBundled, !LoopaVersion.isSignedBuild {
-                        Text("macOS warns once on first open of unsigned builds — that's Gatekeeper doing its job, not a malfunction.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                if launch.available {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Toggle("Launch at login", isOn: Binding(
-                            get: { launch.enabled },
-                            set: { launch.set($0) }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .font(.caption)
-                        Text("So the music is already armed when the first agent finishes.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                        if let note = launch.note {
-                            Text(note)
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                } else {
-                    Text("Launch at login needs the packaged app (scripts/build-app.sh) — macOS login items require a real .app bundle.")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 6) {
-                    Button(updates.checking ? "Checking…" : "Check for updates") {
-                        Task { await updates.check() }
-                    }
-                    .disabled(updates.checking)
-                    if let url = updates.latestURL {
-                        Button("Get it") { NSWorkspace.shared.open(url) }
-                    }
-                    Button(copied ? "Copied" : "Copy diagnostics") { copyDiagnostics() }
-                }
-                .controlSize(.small)
-                if let result = updates.result {
-                    Text(result)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Checking contacts GitHub only when you click it. Loopa never uploads code, prompts, or file paths.")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let account = appState.data.config.account {
-                    HStack(spacing: 6) {
-                        serverLink("Setup guide", path: "/download", account: account)
-                        serverLink("Privacy", path: "/privacy", account: account)
-                    }
-                    .controlSize(.small)
-                }
-            }
-        }
-    }
-
-    private func serverLink(_ label: String, path: String, account: AccountInfo) -> some View {
-        Button(label) {
-            if let url = URL(string: account.serverURL + path) {
-                NSWorkspace.shared.open(url)
-            }
-        }
-    }
-
-    /// Safe by construction: versions, OS, connection states, queue depth.
-    /// No paths, tokens, prompts, or hook contents.
-    private func copyDiagnostics() {
+/// Safe by construction: versions, OS, connection states, readiness
+/// categories, queue depth, today's counters. No paths, filenames, tokens,
+/// prompts, or hook contents — pasteable straight into a bug report.
+enum LoopaDiagnostics {
+    @MainActor
+    static func copy(appState: AppState) {
+        let today = appState.todayStats()
         var lines = [
             LoopaVersion.displayLine,
             LoopaVersion.buildKindLabel,
             "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
-            "Playback: \(appState.stateLabel)",
+            "Menu bar icon: \(appState.isStatusItemVisible?() == true ? "visible" : "hidden (menu bar full or full-screen app?)")",
+            "Event channel: \(appState.ipcAvailable ? "listening" : "FAILED — hooks cannot reach the app")",
+            "Playback: \(appState.stateLabel)\(appState.playbackPath.map { " — \($0.rawValue)" } ?? "")",
+            "Today: \(today.tickets) ticket(s), permission idle \(Format.duration(today.permissionIdle)), post-ticket idle \(Format.duration(today.postTicketIdle))",
         ]
+        for state in AgentSoundState.allCases {
+            lines.append(soundDiagnostic(state, appState: appState))
+        }
         for tool in Tool.widgetTools {
             let status = (appState.toolStatuses[tool] ?? .notConnected).label
             let heard = appState.toolLastHeard[tool].map { "heard \(Format.relative($0))" } ?? "never heard"
             lines.append("\(tool.displayName): \(status), \(heard)")
         }
+        lines.append("Spotify: \(SpotifyAuthManager.shared.readinessSummary)")
+        if let fallback = appState.lastWebFallbackReason {
+            lines.append("Spotify Web fallback used: \(fallback)")
+        }
+        lines.append("Pending triggers: \(Persistence.loadPendingTriggers().count)")
         lines.append("Unsynced events: \(appState.unsyncedEventCount)")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        copied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+    }
+
+    /// Assignment health without content: the source *kind* and whether it
+    /// would play — never a filename, folder name, or track title.
+    private static func soundDiagnostic(_ state: AgentSoundState, appState: AppState) -> String {
+        let setting = appState.data.config.sound(for: state)
+        guard setting.enabled else { return "\(state.label) sound: off" }
+        let kind = switch setting.kind {
+        case .builtInPing: "built-in ping"
+        case .builtInAlarm: "built-in alarm"
+        case .localFile: "local file"
+        case .localFolderPlaylist: "folder playlist"
+        case .spotify: "Spotify track"
+        case .appleMusicExperimental, .spotifyFuture: "unavailable source"
+        }
+        let health = appState.soundIssue(for: state) == nil ? "ok" : "broken — would fall back to Loopa Ping"
+        return "\(state.label) sound: \(kind) (\(health))"
     }
 }

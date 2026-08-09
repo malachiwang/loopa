@@ -10,6 +10,7 @@ enum Persistence {
 
     static var stateURL: URL { directory.appendingPathComponent("state.json") }
     static var socketURL: URL { directory.appendingPathComponent("loopa.sock") }
+    static var lockURL: URL { directory.appendingPathComponent("loopa.lock") }
     static var eventsLogURL: URL { directory.appendingPathComponent("events.log") }
     static var eventsStoreURL: URL { directory.appendingPathComponent("events.json") }
     static var pendingURL: URL { directory.appendingPathComponent("pending.json") }

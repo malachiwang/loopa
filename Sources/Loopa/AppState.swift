@@ -23,15 +23,28 @@ enum PlaybackTrigger {
 enum RecoveryAction {
     case reconnectSpotify
     case openSpotifyApp
+    case openAutomationSettings
     case chooseSound(AgentSoundState)
 
     var buttonLabel: String {
         switch self {
         case .reconnectSpotify: "Reconnect Spotify"
         case .openSpotifyApp: "Open Spotify"
+        case .openAutomationSettings: "Open Settings"
         case .chooseSound: "Choose sound"
         }
     }
+}
+
+/// Which mechanism is actually making sound right now. Surfaced in Now
+/// Playing and diagnostics so a Web-API failure that fell back to the desktop
+/// app is never silently passed off as the normal path.
+enum PlaybackPath: String {
+    case builtIn = "Built-in sound"
+    case localFile = "Local file"
+    case localFolder = "Folder playlist"
+    case spotifyWeb = "Spotify Web API"
+    case spotifyDesktop = "Spotify desktop app"
 }
 
 /// Single source of truth while the app is running. State mutations happen on
@@ -60,6 +73,21 @@ final class AppState: NSObject, ObservableObject {
     @Published var currentArtist: String?
     @Published var showCatalogPicker = false
     @Published var catalogTarget: AgentSoundState = .done
+    @Published var playbackPath: PlaybackPath?
+
+    /// Set by AppDelegate: opens the status-item menu (used when a second
+    /// launch or a re-open should reveal the running app).
+    var onReveal: (() -> Void)?
+    /// Set by AppDelegate: opens the Settings window on a given tab. All
+    /// configuration lives there; the menu only ever links to it.
+    var openSettings: ((SettingsTab) -> Void)?
+    /// Set by AppDelegate: whether the menu-bar icon is actually on screen.
+    var isStatusItemVisible: (() -> Bool)?
+    /// False when the IPC socket failed to start — agent hooks can't reach us.
+    private(set) var ipcAvailable = true
+    /// Safe category of the last Web-API play failure that fell back to the
+    /// desktop app (for diagnostics; never the raw payload).
+    private(set) var lastWebFallbackReason: String?
 
     private let audio = AudioController()
     private var playbackStartedAt: Date?
@@ -71,13 +99,23 @@ final class AppState: NSObject, ObservableObject {
     private var spotifyPosition: Double = 0
     private var spotifyDuration: Double = 0
     private var spotifyArtworkURL: String?
+    private var spotifyPollMisses = 0
     private var ticker: Timer?
     private var ticksSinceSave = 0
+
+    // Duplicate suppression: identical (type, source, event) within this
+    // window counts once. Kills double-fires from duplicated hook entries
+    // without eating genuinely distinct completions.
+    private var recentEventKeys: [String: Date] = [:]
+    private static let duplicateWindowSeconds: Double = 1.5
 
     // Idle tracking (in-memory; folded into stats when a window closes).
     private var pendingPermissionWaits: [String: Date] = [:]
     private var postTicketIdleStartedAt: Date?
     private static let idleCapSeconds: Double = 4 * 3600
+    /// Pending completions older than this still count, but don't start music
+    /// on launch — a victory song for last Tuesday's ticket is just confusing.
+    private static let pendingPlaybackWindowSeconds: Double = 10 * 60
 
     override init() {
         Persistence.ensureDirectory()
@@ -85,7 +123,8 @@ final class AppState: NSObject, ObservableObject {
         super.init()
         audio.onTrackFinished = { [weak self] in self?.trackFinished() }
         primeStoppedPlayer()
-        applyPendingTriggers()
+        // Pending triggers are applied by AppDelegate once the IPC socket is
+        // live, so launch-time playback can't race hook delivery.
     }
 
     // MARK: - Display helpers
@@ -137,7 +176,10 @@ final class AppState: NSObject, ObservableObject {
             let base = "Folder playlist · \(setting.playlistMode.label)"
             return artist.map { "\($0) · \(base)" } ?? base
         case .spotify:
-            return artist.map { "\($0) · Spotify" } ?? "Spotify"
+            // Say which path is actually playing — a desktop fallback is
+            // allowed, but it is never passed off as the Web API.
+            let base = playbackPath == .spotifyDesktop ? "Spotify · via the Spotify app" : "Spotify"
+            return artist.map { "\($0) · \(base)" } ?? base
         case .appleMusicExperimental, .spotifyFuture:
             return "Not available"
         }
@@ -174,18 +216,29 @@ final class AppState: NSObject, ObservableObject {
         Persistence.loadEvents().filter { $0.syncedAt == nil }.count
     }
 
-    /// Today's numbers from the local event store (cheap at the 500-event cap).
+    // Disk-derived part of today's stats, invalidated by new events or a new
+    // day — the widget rerenders every ticker second and must not re-decode
+    // the event store each time.
+    private var todayStatsCache: (day: Date, generation: Int, tickets: Int, permission: Double, post: Double)?
+    private var eventStoreGeneration = 0
+
+    /// Today's numbers from the local event store.
     func todayStats() -> (tickets: Int, permissionIdle: Double, postTicketIdle: Double) {
         let calendar = Calendar.current
-        var tickets = 0
-        var perm: Double = 0
-        var post: Double = 0
-        for event in Persistence.loadEvents() where calendar.isDateInToday(event.occurredAt) {
-            if event.eventType == .completion { tickets += 1 }
-            if event.idleCategory == .permissionIdle { perm += event.idleSeconds ?? 0 }
-            if event.idleCategory == .postTicketIdle { post += event.idleSeconds ?? 0 }
+        let today = calendar.startOfDay(for: Date())
+        if todayStatsCache?.day != today || todayStatsCache?.generation != eventStoreGeneration {
+            var tickets = 0
+            var perm: Double = 0
+            var post: Double = 0
+            for event in Persistence.loadEvents() where calendar.isDateInToday(event.occurredAt) {
+                if event.eventType == .completion { tickets += 1 }
+                if event.idleCategory == .permissionIdle { perm += event.idleSeconds ?? 0 }
+                if event.idleCategory == .postTicketIdle { post += event.idleSeconds ?? 0 }
+            }
+            todayStatsCache = (today, eventStoreGeneration, tickets, perm, post)
         }
-        return (tickets, perm + inFlightPermissionIdle(), post)
+        let cached = todayStatsCache!
+        return (cached.tickets, cached.permission + inFlightPermissionIdle(), cached.post)
     }
 
     private func inFlightPermissionIdle() -> Double {
@@ -233,6 +286,7 @@ final class AppState: NSObject, ObservableObject {
 
     func canPlay(_ state: AgentSoundState) -> Bool {
         let setting = data.config.sound(for: state)
+        guard setting.enabled else { return false }
         if setting.kind == .spotify {
             return (setting.providerItem != nil && (SpotifyTokenStore.load() != nil || SpotifyDesktop.isInstalled)) || SoundLibrary.ensurePing() != nil
         }
@@ -332,6 +386,11 @@ final class AppState: NSObject, ObservableObject {
             isPlaying = true
             activeState = state
             playbackTrigger = trigger
+            playbackPath = switch effectiveSetting.kind {
+            case .localFile: .localFile
+            case .localFolderPlaylist: .localFolder
+            default: .builtIn
+            }
             lastError = pendingIssue?.message
             lastErrorAction = pendingIssue?.action
             playbackStartedAt = Date()
@@ -359,11 +418,15 @@ final class AppState: NSObject, ObservableObject {
                 do {
                     try await SpotifyWebAPI.shared.play(uri: uri)
                     try? await SpotifyWebAPI.shared.setVolume(volume)
+                    self.lastWebFallbackReason = nil
                     self.activateSpotify(item: item, state: state, web: true, trigger: trigger)
                 } catch {
                     if SpotifyDesktop.isInstalled {
-                        // Quiet fallback: the Spotify app on this Mac can still play it.
-                        Persistence.logEvent("spotify-web-fallback", detail: error.localizedDescription)
+                        // Fallback: the Spotify app on this Mac can still play
+                        // it. Allowed, but never disguised — Now Playing and
+                        // diagnostics report the path that actually worked.
+                        self.lastWebFallbackReason = (error as? SpotifyAPIError)?.diagnosticCategory ?? "web-request-failed"
+                        Persistence.logEvent("spotify-web-fallback", detail: self.lastWebFallbackReason)
                         self.playSpotifyDesktop(item: item, state: state, volume: volume, trigger: trigger)
                     } else {
                         self.lastError = error.localizedDescription
@@ -389,15 +452,30 @@ final class AppState: NSObject, ObservableObject {
         let uri = item.itemId
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let current = SpotifyDesktop.nowPlaying()
+            let result: SpotifyDesktop.CommandResult
             if let current, current.trackId == uri, !current.isPlaying {
-                SpotifyDesktop.resume()
+                result = SpotifyDesktop.resume()
             } else if current?.trackId != uri {
-                _ = SpotifyDesktop.playTrack(uri: uri)
+                result = SpotifyDesktop.playTrack(uri: uri)
+            } else {
+                result = .ok // already playing this exact track — never restart it
             }
-            SpotifyDesktop.setVolume(volume)
+            if case .ok = result { SpotifyDesktop.setVolume(volume) }
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.activateSpotify(item: item, state: state, web: false, trigger: trigger)
+                switch result {
+                case .ok:
+                    self.activateSpotify(item: item, state: state, web: false, trigger: trigger)
+                case .notAuthorized:
+                    // Claiming "Playing" here would be a lie — macOS blocked us.
+                    self.lastError = "macOS is blocking Loopa from controlling Spotify. Allow Loopa under Privacy & Security → Automation."
+                    self.lastErrorAction = .openAutomationSettings
+                    Persistence.logEvent("error", detail: "spotify-automation-denied")
+                case .failed:
+                    self.lastError = "Couldn't start playback in the Spotify app. Open Spotify and try again."
+                    self.lastErrorAction = .openSpotifyApp
+                    Persistence.logEvent("error", detail: "spotify-desktop-failed")
+                }
             }
         }
     }
@@ -406,8 +484,10 @@ final class AppState: NSObject, ObservableObject {
         isPlaying = true
         spotifyActive = true
         spotifyWebActive = web
+        spotifyPollMisses = 0
         activeState = state
         playbackTrigger = trigger
+        playbackPath = web ? .spotifyWeb : .spotifyDesktop
         lastError = nil
         lastErrorAction = nil
         playbackStartedAt = Date()
@@ -427,13 +507,19 @@ final class AppState: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.spotifyActive else { return }
                 do {
-                    guard let now = try await SpotifyWebAPI.shared.playback() else { return }
+                    guard let now = try await SpotifyWebAPI.shared.playback() else {
+                        // No playback reported: the device likely vanished. A
+                        // couple of misses is jitter; a streak means stopped.
+                        self.registerSpotifyPollMiss(reason: "no active Spotify playback")
+                        return
+                    }
+                    self.spotifyPollMisses = 0
                     self.spotifyPosition = Double(now.positionMs) / 1000
                     self.spotifyDuration = Double(now.item.durationMs ?? 0) / 1000
                     self.currentTitle = now.item.title
                     self.currentArtist = now.item.artist
                     if self.lastError != nil { self.clearError() } // polling recovered
-                    if !now.isPlaying { self.spotifyStoppedExternally() }
+                    if !now.isPlaying { self.spotifyStoppedExternally(reason: "paused in Spotify") }
                 } catch {
                     // Once per failure, not once per second.
                     let message = error.localizedDescription
@@ -441,6 +527,7 @@ final class AppState: NSObject, ObservableObject {
                         self.lastError = message
                         self.lastErrorAction = Self.recovery(for: error)
                     }
+                    self.registerSpotifyPollMiss(reason: "Spotify polling failed", threshold: 5)
                 }
             }
             return
@@ -448,7 +535,12 @@ final class AppState: NSObject, ObservableObject {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let now = SpotifyDesktop.nowPlaying()
             DispatchQueue.main.async {
-                guard let self, self.spotifyActive, let now else { return }
+                guard let self, self.spotifyActive else { return }
+                guard let now else {
+                    self.registerSpotifyPollMiss(reason: "the Spotify app stopped answering")
+                    return
+                }
+                self.spotifyPollMisses = 0
                 self.spotifyPosition = now.positionSeconds
                 self.spotifyDuration = now.durationSeconds
                 self.currentTitle = now.title
@@ -458,22 +550,35 @@ final class AppState: NSObject, ObservableObject {
                     self.loadArtwork(fromURLString: now.artworkURL)
                 }
                 if !now.isPlaying {
-                    self.spotifyStoppedExternally()
+                    self.spotifyStoppedExternally(reason: "paused in Spotify")
                 }
             }
         }
     }
 
-    private func spotifyStoppedExternally() {
+    /// Never leave the widget claiming "Playing" against a dead provider.
+    private func registerSpotifyPollMiss(reason: String, threshold: Int = 3) {
+        spotifyPollMisses += 1
+        if spotifyPollMisses >= threshold {
+            spotifyStoppedExternally(reason: reason)
+        }
+    }
+
+    /// The user (or reality) changed Spotify outside Loopa. Loopa doesn't
+    /// fight it: fold the stats, show Stopped, move on.
+    private func spotifyStoppedExternally(reason: String) {
         guard isPlaying, spotifyActive else { return }
         spotifyActive = false
+        spotifyWebActive = false
+        spotifyPollMisses = 0
         foldElapsedPlayTime()
         isPlaying = false
         activeState = nil
         playbackTrigger = nil
+        playbackPath = nil
         stopTicker()
-        closePostTicketIdle(reason: "user paused in Spotify")
-        Persistence.logEvent("stop", detail: "paused in Spotify")
+        closePostTicketIdle(reason: reason)
+        Persistence.logEvent("stop", detail: reason)
         save()
     }
 
@@ -518,6 +623,7 @@ final class AppState: NSObject, ObservableObject {
         isPlaying = false
         activeState = nil
         playbackTrigger = nil
+        playbackPath = nil
         data.session.lastStopAt = Date()
         stopTicker()
 
@@ -559,10 +665,10 @@ final class AppState: NSObject, ObservableObject {
 
     /// A Test button's simulated completion: exercises the real playback path
     /// end to end without recording stats or events — the numbers only ever
-    /// come from real hook traffic.
+    /// come from real hook traffic. The agent-status header stays untouched:
+    /// it reports only what real hooks said, and the player labels this play
+    /// "Simulated test".
     func simulateEvent(for tool: Tool) -> String {
-        agentStatus = .done
-        agentSource = tool.source
         guard data.config.doneSound.enabled else {
             return "Simulated a \(tool.displayName) completion. The Done sound is off, so real completions will count silently."
         }
@@ -622,9 +728,12 @@ final class AppState: NSObject, ObservableObject {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
                 NSWorkspace.shared.openApplication(at: url, configuration: .init())
             }
+        case .openAutomationSettings:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+                NSWorkspace.shared.open(url)
+            }
         case .chooseSound(let state):
-            catalogTarget = state
-            showCatalogPicker = true
+            openSoundPicker(for: state)
         }
         clearError()
     }
@@ -752,7 +861,22 @@ final class AppState: NSObject, ObservableObject {
     @discardableResult
     func handleEvent(type: EventType, event: String, source rawSource: String) -> String {
         let source = EventSource.normalize(rawSource)
-        data.session.lastTriggerAt = Date()
+
+        // Duplicate suppression: the same hook registered twice (user +
+        // project settings, say) must not double-count a single event.
+        let duplicateKey = "\(type.rawValue)|\(source)|\(event)"
+        let now = Date()
+        if let last = recentEventKeys[duplicateKey],
+           now.timeIntervalSince(last) < Self.duplicateWindowSeconds {
+            Persistence.logEvent("duplicate-suppressed", detail: duplicateKey)
+            return "Duplicate \(type.rawValue) from \(source) ignored (same event within \(Self.duplicateWindowSeconds)s)."
+        }
+        recentEventKeys[duplicateKey] = now
+        if recentEventKeys.count > 32 {
+            recentEventKeys = recentEventKeys.filter { now.timeIntervalSince($0.value) < 60 }
+        }
+
+        data.session.lastTriggerAt = now
 
         if type != .permissionWaitStart {
             endPermissionWait(source: source)
@@ -884,6 +1008,7 @@ final class AppState: NSObject, ObservableObject {
 
     private func recordEvent(_ event: CompletionEvent) {
         Persistence.appendEvent(event)
+        eventStoreGeneration += 1
     }
 
     private func displayName(_ source: String) -> String {
@@ -1096,28 +1221,48 @@ final class AppState: NSObject, ObservableObject {
         }
     }
 
+    /// Sound assignment is configuration: the picker presents as a sheet on
+    /// the Settings window's Sounds tab, wherever the request came from.
+    func openSoundPicker(for state: AgentSoundState) {
+        catalogTarget = state
+        showCatalogPicker = true
+        openSettings?(.sounds)
+    }
+
     // MARK: - Pending triggers fired while the app was closed
 
-    private func applyPendingTriggers() {
+    /// Counts everything hooks recorded while Loopa wasn't running. Called by
+    /// AppDelegate after the IPC socket is live (and again on wake); safe to
+    /// call repeatedly — the pending file is cleared before processing.
+    func applyPendingTriggers() {
         let pending = Persistence.loadPendingTriggers()
         guard !pending.isEmpty else { return }
         Persistence.clearPendingTriggers()
+        var skipped = 0
+        var completions: [Persistence.PendingTrigger] = []
         for trigger in pending {
-            let type = EventType.normalize(trigger.type)
+            guard let type = EventType.parse(trigger.type) else {
+                skipped += 1 // malformed type: never guess it into a ticket
+                continue
+            }
             let source = EventSource.normalize(trigger.source)
             switch type {
             case .completion:
                 data.session.ticketsCompleted += 1
                 data.session.completionsBySource[source, default: 0] += 1
+                completions.append(trigger)
                 recordEvent(CompletionEvent(source: source, eventName: trigger.event, eventType: .completion, occurredAt: trigger.at))
             default:
                 recordEvent(CompletionEvent(source: source, eventName: trigger.event, eventType: type, occurredAt: trigger.at))
             }
         }
         data.session.lastTriggerAt = Date()
-        Persistence.logEvent("pending-applied", detail: "\(pending.count) trigger(s) arrived while Loopa was closed")
-        let completions = pending.filter { EventType.normalize($0.type) == .completion }
-        if !completions.isEmpty, data.config.doneSound.enabled, !isPlaying {
+        Persistence.logEvent("pending-applied", detail: "\(pending.count - skipped) trigger(s) arrived while Loopa was closed\(skipped > 0 ? ", \(skipped) malformed skipped" : "")")
+        // Only a *recent* completion starts music — everything older still
+        // counts, but a victory song for a days-old ticket is just confusing.
+        if let latest = completions.map(\.at).max(),
+           Date().timeIntervalSince(latest) < Self.pendingPlaybackWindowSeconds,
+           data.config.doneSound.enabled, !isPlaying {
             agentStatus = .done
             let source = EventSource.normalize(completions.last?.source)
             agentSource = source
@@ -1126,6 +1271,22 @@ final class AppState: NSObject, ObservableObject {
         }
         save()
         autoSyncIfSignedIn()
+    }
+
+    /// Sleep/wake hygiene: hooks may have missed the socket around the sleep
+    /// boundary, and tool configs can change while the lid was closed.
+    func handleWake() {
+        applyPendingTriggers()
+        refreshToolStatuses()
+    }
+
+    /// The IPC socket failed to start: hooks can't reach this process. There
+    /// is no in-app fix, so say exactly that instead of failing silently.
+    func reportIPCFailure() {
+        ipcAvailable = false
+        lastError = "Loopa's event channel couldn't start, so agent hooks can't reach the app. Quit Loopa fully and reopen it."
+        lastErrorAction = nil
+        Persistence.logEvent("error", detail: "IPC socket failed to start")
     }
 
     // MARK: - IPC (called on the socket queue)
@@ -1149,10 +1310,15 @@ final class AppState: NSObject, ObservableObject {
         switch command {
         case "ping":
             return ["ok": true, "message": "pong"]
+        case "reveal":
+            onReveal?()
+            return ["ok": true, "message": "Loopa is already running — its menu just opened at the menu-bar music note."]
         case "trigger":
             let event = request["event"] as? String ?? "Stop"
             let source = request["source"] as? String ?? EventSource.defaultSource(forEvent: event)
-            let type = EventType.normalize(request["type"] as? String)
+            guard let type = EventType.parse(request["type"] as? String) else {
+                return ["ok": false, "message": "Unknown event type '\(request["type"] as? String ?? "")' — nothing was counted."]
+            }
             let message = handleEvent(type: type, event: event, source: source)
             return ["ok": true, "message": message, "tickets": data.session.ticketsCompleted]
         case "stop":
@@ -1263,7 +1429,10 @@ final class AppState: NSObject, ObservableObject {
 
     private func startTicker() {
         stopTicker()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        // Common run-loop modes on purpose: default-mode timers pause during
+        // menu tracking, and the status menu's player must keep its position
+        // and Spotify polling honest while the menu is open.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()
             if self.spotifyActive { self.pollSpotify() }
@@ -1273,6 +1442,8 @@ final class AppState: NSObject, ObservableObject {
                 self.checkpoint()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
     private func stopTicker() {

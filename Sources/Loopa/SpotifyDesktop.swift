@@ -29,26 +29,36 @@ enum SpotifyDesktop {
         var isPlaying: Bool
     }
 
+    /// Outcome of a control attempt. `notAuthorized` is macOS's Automation
+    /// permission saying no — callers must surface that instead of claiming
+    /// playback started.
+    enum CommandResult {
+        case ok
+        case notAuthorized
+        case failed
+    }
+
     // MARK: - Commands (blocking ~50-200ms; call off the main thread)
 
     /// Plays a track URI (launching Spotify if needed) and pins it on repeat
     /// so it loops like every other Loopa sound.
-    static func playTrack(uri: String) -> Bool {
-        run("""
+    static func playTrack(uri: String) -> CommandResult {
+        runChecked("""
         tell application "Spotify"
             play track "\(escape(uri))"
             delay 0.2
             set repeating to true
         end tell
-        """) != nil
+        """)
     }
 
     static func pause() {
         _ = run(guarded("pause"))
     }
 
-    static func resume() {
-        _ = run(guarded("play"))
+    @discardableResult
+    static func resume() -> CommandResult {
+        runChecked(guarded("play"))
     }
 
     static func seek(to seconds: Double) {
@@ -141,20 +151,40 @@ enum SpotifyDesktop {
     }
 
     private static func run(_ script: String) -> String? {
+        let result = execute(script)
+        guard result.status == 0 else { return nil }
+        return result.output
+    }
+
+    private static func runChecked(_ script: String) -> CommandResult {
+        let result = execute(script)
+        if result.status == 0 { return .ok }
+        // errAEEventNotPermitted: the user (or MDM) denied Loopa → Spotify
+        // under Privacy & Security → Automation.
+        if result.errorOutput.contains("-1743") { return .notAuthorized }
+        return .failed
+    }
+
+    private static func execute(_ script: String) -> (status: Int32, output: String, errorOutput: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
         let stdout = Pipe()
+        let stderr = Pipe()
         process.standardOutput = stdout
-        process.standardError = Pipe()
+        process.standardError = stderr
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
-            return nil
+            return (-1, "", error.localizedDescription)
         }
-        guard process.terminationStatus == 0 else { return nil }
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
+        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (
+            process.terminationStatus,
+            String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            String(data: errData, encoding: .utf8) ?? ""
+        )
     }
 }

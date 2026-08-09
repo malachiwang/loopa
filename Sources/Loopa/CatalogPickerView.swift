@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Keeps file-picker call sites explicit: the modal panel runs inside this
+/// scope while the presenting surface stays put.
+@discardableResult
+func withPanelHeldOpen<T>(_ work: () -> T) -> T {
+    work()
+}
+
 /// The music catalog picker. With Spotify's desktop app installed this is
 /// real: paste a track link/URI, Loopa fetches its metadata (public oEmbed),
 /// you confirm and assign it to Done / Paused / Working. Catalog *search*
@@ -18,8 +25,11 @@ struct CatalogPickerView: View {
     @State private var searchResults: [ProviderItem] = []
     @State private var clientID = SpotifyAuthManager.shared.developmentClientID
     @State private var deviceMessage: String?
+    /// nil = still probing. Authorization alone is not "ready" — this is the
+    /// real answer to "would a Done event actually make sound right now?"
+    @State private var playbackReady: Bool?
 
-    private var spotifyReady: Bool { SpotifyDesktop.isInstalled }
+    private var desktopInstalled: Bool { SpotifyDesktop.isInstalled }
 
     var body: some View {
         ScrollView {
@@ -43,7 +53,30 @@ struct CatalogPickerView: View {
         .frame(width: 336)
         .frame(maxHeight: 680)
         .task {
-            if spotify.connected { try? await spotify.refreshProfile() }
+            if spotify.connected {
+                try? await spotify.refreshProfile()
+                await probePlayback()
+            }
+        }
+        .onChange(of: spotify.connected) { connected in
+            if connected {
+                Task {
+                    try? await spotify.refreshProfile()
+                    await probePlayback()
+                }
+            } else {
+                playbackReady = nil
+            }
+        }
+    }
+
+    private func probePlayback() async {
+        deviceMessage = nil
+        do {
+            playbackReady = try await SpotifyWebAPI.shared.hasAvailableDevice()
+        } catch {
+            playbackReady = false
+            deviceMessage = error.localizedDescription
         }
     }
 
@@ -53,42 +86,33 @@ struct CatalogPickerView: View {
                 Text("Spotify")
                     .font(.caption.weight(.semibold))
                 Spacer()
-                StatePill(label: spotify.connected ? "Connected" : (spotifyReady ? "Desktop fallback" : "Disconnected"), tint: spotify.connected ? .green : .secondary)
+                spotifyStatusPill
             }
             if spotify.connected {
                 Text([spotify.accountName, spotify.product?.capitalized].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 if spotify.product?.lowercased() != "premium" {
-                    Text("Spotify playback control requires Spotify Premium. Search and assignment still work.")
+                    Text(desktopInstalled
+                         ? "Web playback needs Spotify Premium, so Loopa will control the Spotify app on this Mac instead (and say so in Now Playing)."
+                         : "Web playback needs Spotify Premium, and the Spotify app isn't installed — assignments will fall back to Loopa Ping.")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.signal)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                readinessLine
                 HStack {
+                    if playbackReady == false, desktopInstalled {
+                        Button("Open Spotify") { openSpotifyApp() }
+                    }
+                    Button("Check again") { Task { await probePlayback() } }
                     Button("Reconnect") { Task { await spotify.connect() } }
                     Button("Disconnect", role: .destructive) { spotify.disconnect() }
                 }
                 .controlSize(.small)
-                HStack {
-                    Button("Open Spotify on this Mac") {
-                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
-                            NSWorkspace.shared.openApplication(at: url, configuration: .init())
-                        }
-                    }
-                    .disabled(!spotifyReady)
-                    Button("Refresh devices") {
-                        Task { @MainActor in
-                            do {
-                                deviceMessage = try await SpotifyWebAPI.shared.hasAvailableDevice()
-                                    ? "Spotify device available."
-                                    : "No device yet. Open Spotify and start any track."
-                            } catch { deviceMessage = error.localizedDescription }
-                        }
-                    }
-                }
-                .controlSize(.small)
                 if let deviceMessage {
                     Text(deviceMessage).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 6) {
                     TextField("Search Spotify tracks…", text: $searchQuery)
@@ -105,7 +129,7 @@ struct CatalogPickerView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                Text("Connect Spotify to search and assign tracks. Spotify Premium is required for Web API playback control.")
+                Text("Connect Spotify to search the catalog and assign real tracks. No password ever touches Loopa — authorization happens in your browser.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -128,15 +152,62 @@ struct CatalogPickerView: View {
                     .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .controlSize(.small)
                 }
+                if desktopInstalled {
+                    Text("Without connecting, you can still paste a track link below — Loopa will control the Spotify app on this Mac.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let status = spotify.statusMessage {
                 Text(status).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text(spotifyReady ? "Spotify Desktop fallback is available on this Mac." : "Spotify Desktop is not installed; Web playback needs an active Spotify device.")
-                .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(8)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// One pill, three honest words: what Spotify can do right now.
+    private var spotifyStatusPill: some View {
+        if spotify.connecting {
+            StatePill(label: "Connecting…", tint: .secondary)
+        } else if !spotify.connected {
+            StatePill(label: desktopInstalled ? "App only" : "Not connected", tint: .secondary)
+        } else if playbackReady == true {
+            StatePill(label: "Ready", tint: .green)
+        } else if playbackReady == false {
+            StatePill(label: desktopInstalled ? "Authorized · app fallback" : "No device", tint: .signal)
+        } else {
+            StatePill(label: "Authorized", tint: .secondary)
+        }
+    }
+
+    /// Authorization is not readiness; this line answers the second half.
+    @ViewBuilder
+    private var readinessLine: some View {
+        switch playbackReady {
+        case .some(true):
+            Text("Playback ready — a Spotify device is available.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        case .some(false):
+            Text(desktopInstalled
+                 ? "No Spotify device is active yet. Events would fall back to the Spotify app on this Mac. Open Spotify and play any track once for Web playback."
+                 : "No Spotify device is available. Open Spotify somewhere and play any track once, then check again.")
+                .font(.caption2)
+                .foregroundStyle(Color.signal)
+                .fixedSize(horizontal: false, vertical: true)
+        case .none:
+            Text("Checking playback readiness…")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func openSpotifyApp() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        }
     }
 
     private func searchResult(_ item: ProviderItem) -> some View {
@@ -156,21 +227,17 @@ struct CatalogPickerView: View {
         .contentShape(Rectangle())
     }
 
+    /// Sheet chrome: title left, Done right — the standard way a settings
+    /// sheet closes (Escape works too, via the sheet itself).
     private var header: some View {
         HStack {
-            Button {
-                appState.showCatalogPicker = false
-            } label: {
-                Label("Back", systemImage: "chevron.left")
-            }
-            .buttonStyle(.plain)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Spacer()
             Text("Choose \(appState.catalogTarget.label) sound")
                 .font(.callout.weight(.semibold))
             Spacer()
-            Color.clear.frame(width: 40, height: 1)
+            Button("Done") {
+                appState.showCatalogPicker = false
+            }
+            .keyboardShortcut(.defaultAction)
         }
     }
 
