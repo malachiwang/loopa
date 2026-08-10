@@ -75,8 +75,8 @@ struct ToolCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if status == .notInstalled {
-                    Text("Loopa didn't find \(tool.displayName) on this Mac. Install it first — or, if it lives somewhere unusual, connecting still works.")
+                if let note = expandedNote {
+                    Text(note)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -149,6 +149,23 @@ struct ToolCard: View {
             Text(status.label)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+        }
+    }
+
+    /// Expanded-only explanation for states that need one — kept out of the
+    /// compact row so the main screen stays a clean status list.
+    private var expandedNote: String? {
+        switch status {
+        case .notInstalled:
+            return tool.canAutoInstall
+                ? "Loopa didn't find \(tool.displayName) on this Mac. Install it, then Connect. (If it lives somewhere unusual, Connect still works.)"
+                : "Loopa didn't find \(tool.displayName) on this Mac. Install it, then use Copy setup to add the wrapper to your shell."
+        case .manualSetup where tool == .codex:
+            return "Codex allows only one notification program and another app is already using it, so Loopa won't overwrite it. Free up Codex's notify setting, then Connect."
+        case .manualSetup:
+            return "\(tool.displayName) has no hook API Loopa can edit safely. Use Copy setup to add a shell wrapper."
+        default:
+            return nil
         }
     }
 

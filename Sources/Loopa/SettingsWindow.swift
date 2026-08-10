@@ -189,9 +189,6 @@ struct GeneralSettingsView: View {
                     get: { appState.data.config.notificationsEnabled },
                     set: { appState.setNotifications($0) }
                 ))
-            } footer: {
-                Text("Launch at login keeps the music armed for the first agent of the day.")
-                    .foregroundStyle(.secondary)
             }
 
             Section("Session") {
@@ -251,9 +248,6 @@ struct AgentsSettingsView: View {
                 ForEach(Tool.widgetTools, id: \.rawValue) { tool in
                     ToolCard(tool: tool)
                 }
-            } footer: {
-                Text("Connect edits the tool's own config, after backing it up — never any unrelated setting. Simulate plays your Done sound end to end without recording anything; only real hook traffic earns the green Connected state and counts in stats.")
-                    .foregroundStyle(.secondary)
             }
         }
         .onAppear { appState.refreshToolStatuses() }
@@ -265,6 +259,9 @@ struct AgentsSettingsView: View {
 struct SoundsSettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var spotify = SpotifyAuthManager.shared
+    /// nil = still probing (or not connected). Connection alone isn't
+    /// readiness; this is whether a device can actually play.
+    @State private var ready: Bool?
 
     var body: some View {
         Form {
@@ -272,12 +269,9 @@ struct SoundsSettingsView: View {
                 ForEach(AgentSoundState.allCases, id: \.rawValue) { state in
                     SoundRow(state: state)
                 }
-            } footer: {
-                Text("Done and Paused come preloaded — ▶ previews without recording anything. Change opens the picker: built-in sounds, local files, folder playlists, or Spotify. A broken assignment falls back to Loopa Ping and says so.")
-                    .foregroundStyle(.secondary)
             }
 
-            Section {
+            Section("Volume") {
                 HStack(spacing: 8) {
                     Image(systemName: "speaker.fill")
                         .foregroundStyle(.secondary)
@@ -293,42 +287,59 @@ struct SoundsSettingsView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 28, alignment: .trailing)
                 }
-            } header: {
-                Text("Volume")
-            } footer: {
-                Text("Loopa's own volume, never the system volume — applies live, including to Spotify playback.")
-                    .foregroundStyle(.secondary)
             }
 
-            Section {
-                LabeledContent("Status") {
-                    Text(spotify.connecting ? "Connecting…" : SpotifyAuthManager.shared.readinessSummary)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                }
-                HStack {
-                    if spotify.connected {
-                        Button("Reconnect") { Task { await spotify.connect() } }
-                        Button("Disconnect", role: .destructive) { spotify.disconnect() }
-                    } else {
-                        Button(spotify.connecting ? "Connecting…" : "Connect Spotify…") {
-                            Task { await spotify.connect() }
-                        }
-                        .disabled(spotify.connecting || spotify.clientID == nil)
+            Section("Spotify") {
+                if spotify.connected {
+                    // One line: account + whether playback is actually ready.
+                    LabeledContent("Status") {
+                        Text(connectedSummary)
+                            .foregroundStyle(ready == false ? Color.signal : .secondary)
+                            .multilineTextAlignment(.trailing)
                     }
-                }
-                if let status = spotify.statusMessage {
-                    Text(status)
-                        .font(.callout)
+                    Button("Disconnect", role: .destructive) { spotify.disconnect() }
+                } else if spotify.connecting {
+                    Text("Waiting for Spotify authorization in your browser…")
                         .foregroundStyle(.secondary)
+                } else if spotify.needsReconnect {
+                    // Reconnect is a recovery action — shown only when broken.
+                    LabeledContent("Status") {
+                        Text("Needs reconnect").foregroundStyle(Color.signal)
+                    }
+                    Button("Reconnect Spotify") { Task { await spotify.connect() } }
+                } else if spotify.isConfigured {
+                    Button("Connect Spotify") { Task { await spotify.connect() } }
+                } else {
+                    LabeledContent("Status") {
+                        Text("Unavailable in this development build").foregroundStyle(.secondary)
+                    }
+                    Button("Configure in About → Developer") { appState.openSettings?(.about) }
                 }
-            } header: {
-                Text("Spotify")
-            } footer: {
-                Text("Authorization happens in your browser — no password ever touches Loopa, and tokens stay in the macOS Keychain. Device readiness and catalog search live in the sound picker, next to the assignment they affect.")
-                    .foregroundStyle(.secondary)
+                if let status = spotify.statusMessage, !spotify.connected {
+                    Text(status).font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
+        .task { await refreshReadiness() }
+        .onChange(of: spotify.connected) { _ in Task { await refreshReadiness() } }
+    }
+
+    /// "Malachi · Ready" / "Malachi · No active device" / "Connected".
+    private var connectedSummary: String {
+        var parts: [String] = []
+        if let name = spotify.accountName, !name.isEmpty { parts.append(name) }
+        switch ready {
+        case .some(true): parts.append("Ready")
+        case .some(false): parts.append("No active device")
+        case .none: break
+        }
+        return parts.isEmpty ? "Connected" : parts.joined(separator: " · ")
+    }
+
+    private func refreshReadiness() async {
+        guard spotify.connected else { ready = nil; return }
+        if (try? await spotify.refreshProfile()) != nil {}
+        ready = try? await SpotifyWebAPI.shared.hasAvailableDevice()
     }
 }
 
@@ -411,8 +422,10 @@ struct AccountSettingsView: View {
 
 struct AboutSettingsView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject private var spotify = SpotifyAuthManager.shared
     @StateObject private var updates = UpdateChecker()
     @State private var copied = false
+    @State private var devClientID = SpotifyAuthManager.shared.developmentClientID
 
     var body: some View {
         Form {
@@ -466,6 +479,35 @@ struct AboutSettingsView: View {
                 }
             } footer: {
                 Text("Diagnostics are safe by construction: versions, connection states, readiness categories — no paths, tokens, prompts, or hook contents.")
+                    .foregroundStyle(.secondary)
+            }
+
+            developerSection
+        }
+    }
+
+    /// Development-only: supply Loopa's Spotify Client ID at runtime. Hidden
+    /// entirely once a production Client ID is baked into the bundle, so
+    /// normal users never see it and can't replace the app identity.
+    @ViewBuilder
+    private var developerSection: some View {
+        if !spotify.hasBundledClientID {
+            Section {
+                SecureField("Spotify Client ID", text: $devClientID)
+                Button("Save") {
+                    spotify.developmentClientID = devClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                .disabled(devClientID.trimmingCharacters(in: .whitespacesAndNewlines) == spotify.developmentClientID)
+                if !spotify.developmentClientID.isEmpty {
+                    Button("Clear", role: .destructive) {
+                        devClientID = ""
+                        spotify.developmentClientID = ""
+                    }
+                }
+            } header: {
+                Text("Developer")
+            } footer: {
+                Text("Development builds have no Spotify identity. Paste the Client ID of a Spotify app whose redirect URI is http://127.0.0.1:8888/callback. No client secret is used. Production builds bake this in and hide this section. See the README for setup.")
                     .foregroundStyle(.secondary)
             }
         }

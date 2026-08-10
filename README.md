@@ -60,7 +60,27 @@ Behavior rules (the point of the product):
 
 **Spotify works (v0.7).** Click **Change** on Done, Paused, or Working, then **Connect Spotify**. Loopa opens Spotify authorization in the browser and receives the callback automatically on an ephemeral `127.0.0.1` loopback port; normal users never need Terminal, tokens, environment files, or a client secret. After connecting, the chooser searches Spotify's real catalog and shows artwork, title, artist, album, duration, and explicit status before an explicit Done/Paused/Working assignment. Authorization uses PKCE and only playback-state scopes; refresh/access tokens live in the macOS Keychain and are never synced; token refresh is single-flight (Spotify rotates refresh tokens, so concurrent refreshes could invalidate each other), a refresh can't resurrect a connection the user disconnected mid-flight, and a refresh token Spotify explicitly rejects drops to a clean "Reconnect Spotify" state instead of retrying forever. The picker separates **authorized** from **playback-ready**: it probes for an actual Spotify device and says which of the two you have. Spotify Web API playback is preferred, requires Premium and an available Spotify device, and supports pause/resume, seek, volume, and now-playing polling; if the device disappears mid-song the widget goes honestly to Stopped instead of claiming "Playing" forever. If Web playback fails and Spotify Desktop is installed, Loopa falls back to controlling the app — but never silently: Now Playing says "via the Spotify app" and Copy Diagnostics records the safe failure category. A macOS Automation denial is reported as exactly that (with an Open Settings button), never as fake playback. Pasted Spotify URLs/URIs still work without OAuth through public oEmbed metadata. Presets perform a connected Spotify search and never auto-assign or bundle audio.
 
-Honest limitations: the distributed app must ship a public Spotify Client ID whose Spotify dashboard registers `http://127.0.0.1/callback` (Spotify permits a dynamic port for loopback IP literals). Until one is supplied, local development builds expose a GUI-only Client ID field in the Spotify chooser (no secret and no Terminal). Spotify may restrict unapproved development apps to allow-listed users. Web playback control requires Premium and an active device; Loopa explains both states and offers Open Spotify / Refresh devices. Track-finished events are not counted as Loopa loops. The Desktop fallback's first control attempt triggers macOS's automation prompt. **Apple Music** remains blocked on signing and the MusicKit entitlement.
+Honest limitations: the distributed app must ship a public Spotify Client ID whose Spotify dashboard registers `http://127.0.0.1:8888/callback`. Until one is supplied, the normal Sounds flow shows a concise "Spotify connection isn't available in this development build" — no Client ID field, no OAuth jargon in the user's face (the developer override lives in **Settings → About → Developer**, and only in builds with no bundled ID; see [Spotify setup (developers)](#spotify-setup-developers)). Spotify may restrict unapproved development apps to allow-listed users. Web playback control requires Premium and an active device; Loopa explains both states and offers Open Spotify / Check again. Track-finished events are not counted as Loopa loops. The Desktop fallback's first control attempt triggers macOS's automation prompt. **Apple Music** remains blocked on signing and the MusicKit entitlement.
+
+### Spotify setup (developers)
+
+Normal users never supply a Client ID — it ships in the packaged app. The connection is a single **Connect Spotify** button that opens the browser, PKCE-authorizes, and stores tokens in the Keychain (no client secret, ever).
+
+To test the OAuth path from a `swift build`/dev-run binary (which has no bundled identity):
+
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Add exactly this redirect URI: `http://127.0.0.1:8888/callback`. Loopa listens on 127.0.0.1 port 8888; if that port is busy, Connect Spotify reports it clearly instead of failing silently.
+3. No client secret is used — do not configure one.
+4. Copy the app's **Client ID** into **Settings → About → Developer → Spotify Client ID**, then Save. (It persists in `UserDefaults`, dev-only; a production build ignores it.)
+5. Spotify keeps new apps in development mode — only allow-listed accounts (added under the app's Users settings) can authorize until the app is approved.
+
+For a packaged/release build, inject the production Client ID at build time; it is baked into `Info.plist` and the Developer section disappears:
+
+```sh
+SPOTIFY_CLIENT_ID="<public client id>" ./scripts/build-app.sh    # or package-dmg.sh
+```
+
+No secret and no Client ID are committed to the repo (`build-app.sh` reads `SPOTIFY_CLIENT_ID` from the environment, defaulting to empty).
 
 ## The menu-bar surface
 
