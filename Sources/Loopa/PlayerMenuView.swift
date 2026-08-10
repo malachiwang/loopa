@@ -117,14 +117,14 @@ final class PlayerMenuView: NSView {
         slider.isContinuous = true
         slider.setAccessibilityLabel("Playback position")
 
-        configure(previousButton, symbol: "backward.fill", pointSize: 18,
-                  action: #selector(previousPressed), label: "Previous track",
+        configure(previousButton, symbol: "backward.end.fill", pointSize: 16,
+                  action: #selector(previousPressed), label: "Previous Track",
                   size: NSSize(width: 44, height: 40))
         configure(playPauseButton, symbol: "play.fill", pointSize: 30,
                   action: #selector(playPausePressed), label: "Play",
                   size: NSSize(width: 54, height: 46))
-        configure(nextButton, symbol: "forward.fill", pointSize: 18,
-                  action: #selector(nextPressed), label: "Next track",
+        configure(nextButton, symbol: "forward.end.fill", pointSize: 16,
+                  action: #selector(nextPressed), label: "Next Track",
                   size: NSSize(width: 44, height: 40))
 
         let textStack = NSStackView(views: [titleField, subtitleField, contextField])
@@ -216,11 +216,18 @@ final class PlayerMenuView: NSView {
             ? "Pause"
             : (appState.stateLabel == "Stopped" ? "Resume where it stopped" : "Play the Done sound now")
 
-        // Previous/Next only mean something for folder playlists; elsewhere
-        // they collapse so Play/Pause stays centered and alone.
-        let isPlaylist = appState.displaySetting.kind == .localFolderPlaylist
-        previousButton.isHidden = !isPlaylist
-        nextButton.isHidden = !isPlaylist
+        // The transport always reads as a full three-button player. Skip is
+        // only genuine for a multi-track folder playlist — a single file,
+        // Loopa Ping, or a single pinned Spotify track has nothing to skip to,
+        // so Previous/Next stay visible but dim (no fake skips), exactly like
+        // a native player showing a single track.
+        let canSkip = appState.displaySetting.kind == .localFolderPlaylist
+        for button in [previousButton, nextButton] {
+            button.isEnabled = canSkip
+            button.contentTintColor = canSkip ? .labelColor : .tertiaryLabelColor
+        }
+        previousButton.toolTip = canSkip ? "Previous track" : "No previous track for this sound"
+        nextButton.toolTip = canSkip ? "Next track" : "No next track for this sound"
     }
 
     private func updateArtwork() {
