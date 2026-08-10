@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appState: AppState!
     private var settings: SettingsWindowController?
     private let server = SocketServer()
+    private let otel = OTelReceiver()
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,6 +56,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !listening {
             appState.reportIPCFailure()
         }
+        // The tool_decision OTel listener: Claude posts permission decisions
+        // to this localhost-only endpoint the instant the user clicks Allow /
+        // No — the primary, prompt permission-resolution signal.
+        let otelUp = otel.start { [weak self] decision in
+            self?.appState.handleToolDecision(decision)
+        }
+        appState.otelReceiving = otelUp
+        if !otelUp {
+            Persistence.logEvent("otel", detail: "receiver could not bind 127.0.0.1:\(OTelReceiver.port) — using hook fallback")
+        }
+
         // Only after the socket is live: anything hooks recorded while Loopa
         // was closed (or between processes) gets counted exactly once here.
         appState.applyPendingTriggers()
@@ -82,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         appState?.prepareForTermination()
         server.stop()
+        otel.stop()
     }
 
     /// Launch Services routes a re-open of the packaged app here instead of

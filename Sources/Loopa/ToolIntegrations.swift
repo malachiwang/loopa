@@ -33,7 +33,7 @@ enum Tool: String, CaseIterable {
 
     var blurb: String {
         switch self {
-        case .claude: "Three hooks: Stop (completion), Notification (permission waits), UserPromptSubmit (work start). Powers all playback modes and idle stats."
+        case .claude: "Five hooks: Stop, Notification, UserPromptSubmit, plus PostToolUse & PermissionDenied so the Paused alarm stops when a permission is resolved. Powers all playback modes and idle stats."
         case .codex: "notify setting — fires when an agent turn completes."
         case .gemini: "No hook API, so a shell wrapper fires when a run ends."
         case .grok: "Same wrapper trick as Gemini. Lightly tested at best."
@@ -171,15 +171,44 @@ enum IntegrationPaths {
 
 // MARK: - Claude Code (JSON hooks in ~/.claude/settings.json)
 
-/// v0.3 installs three hooks: Stop (completion), Notification (permission
-/// waits — powers permission-alarm mode and permission-idle stats), and
-/// UserPromptSubmit (work start — powers reverse mode and post-ticket idle).
+/// Installs four hooks plus a localhost telemetry config:
+///   Stop            → completion            (victory sound + idle stats)
+///   Notification    → permission_wait_start (Paused alarm + permission idle)
+///   UserPromptSubmit→ work_start            (Working sound + post-ticket idle)
+///   PostToolUse     → work_resume           (fallback: a granted tool finished)
+///
+/// The PRIMARY permission-resolution signal is not a hook at all — hooks fire
+/// before the prompt (PreToolUse) or after the tool finishes (PostToolUse),
+/// never at the click. Claude's `claude_code.tool_decision` OpenTelemetry
+/// event fires the instant the user clicks Allow / No. Connect/Repair points
+/// Claude's OTLP *logs* exporter at Loopa's localhost receiver (see
+/// `configureTelemetry`); PostToolUse stays as a fallback for when telemetry
+/// can't be configured. No tool input is transmitted — telemetry is logs-only
+/// with every OTEL_LOG_* content option left off, and hooks pass only the
+/// event name (the JSON payload stays on stdin, which `loopa trigger` ignores).
 enum ClaudeIntegration {
     static let hookSpecs: [(hookKey: String, args: String)] = [
         ("Stop", "trigger --event Stop --source claude"),
         ("Notification", "trigger --event Notification --source claude --type permission_wait_start"),
         ("UserPromptSubmit", "trigger --event UserPromptSubmit --source claude --type work_start"),
+        ("PostToolUse", "trigger --event PostToolUse --source claude --type work_resume"),
     ]
+
+    /// Logs-only OTel config that routes `tool_decision` to Loopa's localhost
+    /// receiver. No content options are set, so prompts/code/tool inputs never
+    /// leave Claude.
+    static var telemetryEnv: [String: String] {
+        [
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_METRICS_EXPORTER": "none",
+            "OTEL_TRACES_EXPORTER": "none",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+            "OTEL_EXPORTER_OTLP_COMPRESSION": "none",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": OTelReceiver.logsEndpoint,
+            "OTEL_LOGS_EXPORT_INTERVAL": "1000",
+        ]
+    }
 
     static func command(for args: String) -> String {
         "\(IntegrationPaths.quotedExecutablePath) \(args)"
@@ -299,8 +328,12 @@ enum ClaudeIntegration {
             hooks[spec.hookKey] = entries
         }
 
-        guard changed else {
-            return "Hooks already installed in ~/.claude/settings.json."
+        // Point Claude's OTLP logs at Loopa's localhost receiver so
+        // tool_decision stops the Paused alarm at the click — coexistence-safe.
+        let telemetry = configureTelemetry(&root)
+
+        guard changed || telemetry.changed else {
+            return "Claude hooks and telemetry already configured. \(telemetry.note)"
         }
 
         var backupNote = ""
@@ -312,7 +345,44 @@ enum ClaudeIntegration {
         root["hooks"] = hooks
         let raw = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
         try raw.write(to: url, options: .atomic)
-        return "Installed Stop, Notification, and UserPromptSubmit hooks. Run /hooks inside Claude Code to verify.\(backupNote)"
+        return "Installed \(hookSpecs.count) Claude hooks (Stop, Notification, UserPromptSubmit, PostToolUse). \(telemetry.note) Run /hooks inside Claude Code to verify.\(backupNote)"
+    }
+
+    /// Points Claude's OTLP *logs* exporter at Loopa's localhost receiver so
+    /// `tool_decision` resolves the Paused alarm at the Allow/No click.
+    /// Coexistence-safe: if a managed policy or the user already directs
+    /// telemetry somewhere else, Loopa leaves it and relies on the PostToolUse
+    /// fallback. Mutates `root["env"]`; returns whether it changed + a note.
+    static func configureTelemetry(_ root: inout [String: Any]) -> (changed: Bool, note: String) {
+        if FileManager.default.fileExists(atPath: IntegrationPaths.home + "/.claude/managed-settings.json") {
+            return (false, "A managed policy owns telemetry, so Loopa left it alone (using the PostToolUse fallback).")
+        }
+        if root["env"] != nil, !(root["env"] is [String: Any]) {
+            return (false, "Your settings.json \"env\" has an unexpected shape, so Loopa left telemetry alone (using the PostToolUse fallback).")
+        }
+        var env = root["env"] as? [String: Any] ?? [:]
+        if (env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] as? String) == OTelReceiver.logsEndpoint,
+           (env["CLAUDE_CODE_ENABLE_TELEMETRY"] as? String) == "1" {
+            return (false, "Telemetry already routes permission decisions to Loopa.")
+        }
+        if hasForeignTelemetry(env) {
+            return (false, "You already have OpenTelemetry configured, so Loopa won't redirect it (using the PostToolUse fallback).")
+        }
+        for (key, value) in telemetryEnv { env[key] = value }
+        root["env"] = env
+        return (true, "Routed Claude's permission decisions to Loopa (localhost only, logs-only, no prompt/code/tool content).")
+    }
+
+    /// True when the env already aims telemetry at a destination that isn't
+    /// Loopa's loopback receiver.
+    static func hasForeignTelemetry(_ env: [String: Any]) -> Bool {
+        let telemetryOn = env["CLAUDE_CODE_ENABLE_TELEMETRY"] != nil
+        let endpoint = (env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] as? String)
+            ?? (env["OTEL_EXPORTER_OTLP_ENDPOINT"] as? String)
+        let pointsAtLoopa = endpoint?.contains("127.0.0.1:\(OTelReceiver.port)") == true
+        if telemetryOn, !pointsAtLoopa { return true }
+        if let endpoint, !endpoint.isEmpty, !pointsAtLoopa { return true }
+        return false
     }
 
     /// Removes Loopa's commands from every hook event key. Unrelated hooks
@@ -328,45 +398,50 @@ enum ClaudeIntegration {
         guard var root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             throw LoopaError("~/.claude/settings.json isn't valid JSON — remove the Loopa entries manually.")
         }
-        guard var hooks = root["hooks"] as? [String: Any] else {
-            return "No Loopa hooks found in ~/.claude/settings.json."
-        }
-
         var removedAny = false
-        for key in Array(hooks.keys) {
-            guard var entries = hooks[key] as? [[String: Any]] else { continue }
-            entries = entries.compactMap { entry in
-                guard var inner = entry["hooks"] as? [[String: Any]] else { return entry }
-                let before = inner.count
-                inner.removeAll { hook in
-                    (hook["command"] as? String).map(isLoopaCommand) == true
+        if var hooks = root["hooks"] as? [String: Any] {
+            for key in Array(hooks.keys) {
+                guard var entries = hooks[key] as? [[String: Any]] else { continue }
+                entries = entries.compactMap { entry in
+                    guard var inner = entry["hooks"] as? [[String: Any]] else { return entry }
+                    let before = inner.count
+                    inner.removeAll { hook in
+                        (hook["command"] as? String).map(isLoopaCommand) == true
+                    }
+                    let removedHere = inner.count != before
+                    if removedHere { removedAny = true }
+                    if removedHere, inner.isEmpty { return nil }
+                    var entry = entry
+                    entry["hooks"] = inner
+                    return entry
                 }
-                let removedHere = inner.count != before
-                if removedHere { removedAny = true }
-                if removedHere, inner.isEmpty { return nil }
-                var entry = entry
-                entry["hooks"] = inner
-                return entry
+                if entries.isEmpty {
+                    hooks.removeValue(forKey: key)
+                } else {
+                    hooks[key] = entries
+                }
             }
-            if entries.isEmpty {
-                hooks.removeValue(forKey: key)
-            } else {
-                hooks[key] = entries
-            }
-        }
-        guard removedAny else {
-            return "No Loopa hooks found in ~/.claude/settings.json."
+            if hooks.isEmpty { root.removeValue(forKey: "hooks") } else { root["hooks"] = hooks }
         }
 
-        let backupNote = " Backup saved to \(try IntegrationPaths.backup(path))."
-        if hooks.isEmpty {
-            root.removeValue(forKey: "hooks")
-        } else {
-            root["hooks"] = hooks
+        // Also remove Loopa's telemetry env (only when it points at Loopa) so
+        // Uninstall leaves no dangling config behind. A user's own telemetry
+        // (a foreign endpoint) is left untouched.
+        var removedTelemetry = false
+        if var env = root["env"] as? [String: Any],
+           (env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] as? String) == OTelReceiver.logsEndpoint {
+            for key in telemetryEnv.keys { env.removeValue(forKey: key) }
+            if env.isEmpty { root.removeValue(forKey: "env") } else { root["env"] = env }
+            removedTelemetry = true
         }
+
+        guard removedAny || removedTelemetry else {
+            return "No Loopa hooks or telemetry found in ~/.claude/settings.json."
+        }
+        let backupNote = " Backup saved to \(try IntegrationPaths.backup(path))."
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
         try out.write(to: url, options: .atomic)
-        return "Removed all Loopa hooks from Claude settings.\(backupNote)"
+        return "Removed Loopa's Claude hooks\(removedTelemetry ? " and telemetry config" : "").\(backupNote)"
     }
 }
 

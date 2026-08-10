@@ -96,6 +96,10 @@ enum EventType: String, Codable {
     case permissionWaitEnd = "permission_wait_end"
     case workStart = "work_start"
     case workEnd = "work_end"
+    /// Claude resumed executing tools (PostToolUse) or denied one
+    /// (PermissionDenied) — the earliest supported signal that a permission
+    /// wait has ended. Used only to end an active wait; never counts or plays.
+    case workResume = "work_resume"
     case playbackStart = "playback_start"
     case playbackStop = "playback_stop"
 

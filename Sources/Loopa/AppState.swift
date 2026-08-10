@@ -85,6 +85,9 @@ final class AppState: NSObject, ObservableObject {
     var isStatusItemVisible: (() -> Bool)?
     /// False when the IPC socket failed to start — agent hooks can't reach us.
     private(set) var ipcAvailable = true
+    /// Whether the tool_decision OTel listener bound its port (the primary,
+    /// prompt permission-resolution path). False → hook fallback only.
+    var otelReceiving = false
     /// Safe category of the last Web-API play failure that fell back to the
     /// desktop app (for diagnostics; never the raw payload).
     private(set) var lastWebFallbackReason: String?
@@ -100,6 +103,13 @@ final class AppState: NSObject, ObservableObject {
     private var spotifyDuration: Double = 0
     private var spotifyArtworkURL: String?
     private var spotifyPollMisses = 0
+    /// Guards the async Spotify start against a stop that races it. A Spotify
+    /// alarm sets `isPlaying`/`activeState` only after a network (or AppleScript)
+    /// round-trip, so a permission that resolves mid-request would otherwise
+    /// slip past the synchronous stop and leave the music playing. Every start
+    /// captures this token; any stop bumps it; the start refuses to activate —
+    /// and pauses defensively — when its token is stale.
+    private var spotifyStartToken = 0
     private var ticker: Timer?
     private var ticksSinceSave = 0
 
@@ -420,14 +430,25 @@ final class AppState: NSObject, ObservableObject {
         let uri = item.itemId
         let volume = Int(data.config.volume)
         if SpotifyTokenStore.load() != nil {
+            spotifyStartToken += 1
+            let token = spotifyStartToken
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     try await SpotifyWebAPI.shared.play(uri: uri)
+                    // A stop (e.g. permission resolved) raced this request: the
+                    // play command may have already landed, so pause it back
+                    // rather than activate a track nothing is waiting on.
+                    guard token == self.spotifyStartToken else {
+                        try? await SpotifyWebAPI.shared.pause()
+                        Persistence.logEvent("spotify-start-superseded", detail: "web — stop raced start, paused")
+                        return
+                    }
                     try? await SpotifyWebAPI.shared.setVolume(volume)
                     self.lastWebFallbackReason = nil
                     self.activateSpotify(item: item, state: state, web: true, trigger: trigger)
                 } catch {
+                    guard token == self.spotifyStartToken else { return }
                     if SpotifyDesktop.isInstalled {
                         // Fallback: the Spotify app on this Mac can still play
                         // it. Allowed, but never disguised — Now Playing and
@@ -457,6 +478,8 @@ final class AppState: NSObject, ObservableObject {
 
     private func playSpotifyDesktop(item: ProviderItem, state: AgentSoundState, volume: Int, trigger: PlaybackTrigger) {
         let uri = item.itemId
+        spotifyStartToken += 1
+        let token = spotifyStartToken
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let current = SpotifyDesktop.nowPlaying()
             let result: SpotifyDesktop.CommandResult
@@ -470,6 +493,15 @@ final class AppState: NSObject, ObservableObject {
             if case .ok = result { SpotifyDesktop.setVolume(volume) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                // Stop raced the AppleScript round-trip: don't claim playback;
+                // pause the app back so a resolved permission leaves silence.
+                guard token == self.spotifyStartToken else {
+                    if case .ok = result {
+                        DispatchQueue.global(qos: .userInitiated).async { SpotifyDesktop.pause() }
+                        Persistence.logEvent("spotify-start-superseded", detail: "desktop — stop raced start, paused")
+                    }
+                    return
+                }
                 switch result {
                 case .ok:
                     self.activateSpotify(item: item, state: state, web: false, trigger: trigger)
@@ -615,7 +647,11 @@ final class AppState: NSObject, ObservableObject {
         // Working) must never be followed by a late alarm. Done before the
         // isPlaying guard so it also covers "grace armed, nothing playing yet".
         cancelPausedGrace()
+        // Invalidate any Spotify start still in flight so it can't activate (and
+        // will pause itself) after this stop — even if nothing is playing yet.
+        spotifyStartToken += 1
         guard isPlaying else { return }
+        let owner = spotifyActive ? (spotifyWebActive ? "spotify-web" : "spotify-desktop") : "local"
         if spotifyActive {
             spotifyActive = false
             if spotifyWebActive {
@@ -645,7 +681,7 @@ final class AppState: NSObject, ObservableObject {
             evt.idleSeconds = idle
         }
         recordEvent(evt)
-        Persistence.logEvent("stop", detail: reason)
+        Persistence.logEvent("stop", detail: "\(reason) owner=\(owner)")
         save()
     }
 
@@ -873,6 +909,21 @@ final class AppState: NSObject, ObservableObject {
     func handleEvent(type: EventType, event: String, source rawSource: String) -> String {
         let source = EventSource.normalize(rawSource)
 
+        // work_resume is Claude's post-tool / permission-denied signal. It
+        // fires once per tool, so it must be cheap: no dedup, and no
+        // save/sync/record unless it actually ends an active permission wait.
+        // endPermissionWait does the real work (cancel grace, stop Paused
+        // through the centralized provider-independent path).
+        if type == .workResume {
+            let hadWait = pendingPermissionWaits[source] != nil
+            endPermissionWait(source: source)
+            guard hadWait else { return "No active permission wait for \(source)." }
+            data.session.lastTriggerAt = Date()
+            save()
+            autoSyncIfSignedIn()
+            return "Permission wait ended (\(source)) — Paused stopped."
+        }
+
         // Duplicate suppression: the same hook registered twice (user +
         // project settings, say) must not double-count a single event.
         let duplicateKey = "\(type.rawValue)|\(source)|\(event)"
@@ -919,6 +970,39 @@ final class AppState: NSObject, ObservableObject {
         case .playbackStart, .playbackStop:
             recordEvent(CompletionEvent(source: source, eventName: event, eventType: type))
             return "Noted."
+        case .workResume:
+            return "Noted." // handled above, before dedup; unreachable here
+        }
+    }
+
+    /// PRIMARY permission resolver. Claude's `tool_decision` OTel event fires
+    /// the instant the user clicks Allow / No — before a long approved tool
+    /// finishes — carrying decision (accept|reject) and session id. Either
+    /// decision means the wait ended, so we resolve it (cancel a pending
+    /// grace, or stop Paused if it already started) through the same
+    /// provider-independent path. Idempotent: a decision with no active wait,
+    /// or after the wait already ended, is a harmless no-op.
+    ///
+    /// Called from the OTel receiver's queue; hops to main.
+    func handleToolDecision(_ decision: OTelReceiver.Decision) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // The wait is keyed by source ("claude"); a decision from any
+            // Claude session resolves it. `decision.sessionID` is available
+            // for finer correlation, but the permission-start hook doesn't
+            // carry a session id, so waits stay source-keyed for now.
+            let source = "claude"
+            let active = self.pendingPermissionWaits[source] != nil
+            // Timestamped receipt trace — metadata only (decision/source/short
+            // session id + whether a wait is active). Never prompts, commands,
+            // tokens, or paths. This line appearing proves a real
+            // tool_decision reached THIS running Loopa process.
+            let sid = decision.sessionID.map { String($0.prefix(8)) } ?? "?"
+            Persistence.logEvent("otel-decision", detail: "decision=\(decision.decision) source=\(decision.source ?? "?") session=\(sid) activeWait=\(active)")
+            guard active else { return } // idempotent no-op: nothing to resolve
+            self.endPermissionWait(source: source)
+            self.save()
+            self.autoSyncIfSignedIn()
         }
     }
 
@@ -1047,9 +1131,14 @@ final class AppState: NSObject, ObservableObject {
         // The permission ended: a pending alarm must not fire, and an already
         // playing one stops — whatever the provider (routed through the
         // centralized stopPlayback, which handles Spotify web/desktop too).
+        // `activeState == nil` covers the race where the Paused alarm's Spotify
+        // start is still mid-request (isPlaying/activeState not set yet): the
+        // stop bumps spotifyStartToken so that in-flight start pauses instead
+        // of activating. Done/Working playback (a non-nil, non-paused state) is
+        // deliberately left untouched.
         if pendingPermissionWaits.isEmpty {
             cancelPausedGrace()
-            if activeState == .paused {
+            if activeState == .paused || activeState == nil {
                 stopPlayback(reason: "permission answered", userInitiated: false)
             }
         }
