@@ -113,6 +113,13 @@ final class AppState: NSObject, ObservableObject {
     private var pendingPermissionWaits: [String: Date] = [:]
     private var postTicketIdleStartedAt: Date?
     private static let idleCapSeconds: Double = 4 * 3600
+
+    // Paused/permission playback waits out a short grace window: a quick
+    // approval never triggers an annoying music fragment. Generation-guarded
+    // so a canceled or superseded timer can never start the alarm later.
+    private var pausedGraceWorkItem: DispatchWorkItem?
+    private var pausedGraceGeneration = 0
+    private static let pausedGraceSeconds: Double = 1.5
     /// Pending completions older than this still count, but don't start music
     /// on launch — a victory song for last Tuesday's ticket is just confusing.
     private static let pendingPlaybackWindowSeconds: Double = 10 * 60
@@ -604,6 +611,10 @@ final class AppState: NSObject, ObservableObject {
     }
 
     func stopPlayback(reason: String, userInitiated: Bool = true) {
+        // Any stop disarms a pending Paused grace — Stop Music (or Done /
+        // Working) must never be followed by a late alarm. Done before the
+        // isPlaying guard so it also covers "grace armed, nothing playing yet".
+        cancelPausedGrace()
         guard isPlaying else { return }
         if spotifyActive {
             spotifyActive = false
@@ -963,6 +974,15 @@ final class AppState: NSObject, ObservableObject {
     }
 
     private func handlePermissionWaitStart(event: String, source: String) -> String {
+        // A re-notification for a permission we're already alarming (Claude
+        // can re-emit while it keeps waiting): keep the alarm going, don't
+        // restart the track or re-arm the grace.
+        if isPlaying, activeState == .paused, pendingPermissionWaits[source] != nil {
+            agentStatus = .paused
+            agentSource = source
+            Persistence.logEvent("permission-wait", detail: "source=\(source) (already alarming)")
+            return "Permission wait continues (\(source))."
+        }
         endPermissionWait(source: source) // refresh rather than stack
         pendingPermissionWaits[source] = Date()
         data.session.permissionPrompts += 1
@@ -973,11 +993,45 @@ final class AppState: NSObject, ObservableObject {
         Persistence.logEvent("permission-wait", detail: "source=\(source)")
         notify("\(displayName(source)) is waiting on a permission prompt.")
 
+        // Grace window: Claude emits no "granted" hook, so a fast approval is
+        // only seen as the next Claude event. Waiting ~1.5s before starting
+        // the alarm means a quick approval plays nothing at all.
         if data.config.pausedSound.enabled {
-            play(state: .paused, freshEvent: true, trigger: .agent(source: source))
-            return "Permission wait started (\(source)). Paused sound on."
+            schedulePausedGrace(source: source)
+            return "Permission wait started (\(source)). Paused sound armed."
         }
         return "Permission wait started (\(source))."
+    }
+
+    /// Arm the Paused alarm behind a grace window. It starts only if the
+    /// permission is still unresolved after `pausedGraceSeconds`.
+    private func schedulePausedGrace(source: String) {
+        cancelPausedGrace()
+        pausedGraceGeneration += 1
+        let generation = pausedGraceGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // Every one of these can flip during the 1.5s window; a stale or
+            // superseded timer must start nothing.
+            guard generation == self.pausedGraceGeneration else { return }   // canceled/superseded
+            guard self.pendingPermissionWaits[source] != nil else { return } // resolved during grace
+            guard self.data.config.pausedSound.enabled else { return }
+            guard !(self.isPlaying && self.activeState == .paused) else { return } // already alarming
+            self.play(state: .paused, freshEvent: true, trigger: .agent(source: source))
+            Persistence.logEvent("permission-alarm", detail: "source=\(source) (grace elapsed)")
+            self.save()
+        }
+        pausedGraceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pausedGraceSeconds, execute: work)
+    }
+
+    /// Cancel any pending Paused grace so it can never start the alarm later.
+    /// Bumping the generation also disarms a callback already past its deadline
+    /// but not yet run.
+    private func cancelPausedGrace() {
+        pausedGraceGeneration += 1
+        pausedGraceWorkItem?.cancel()
+        pausedGraceWorkItem = nil
     }
 
     private func endPermissionWait(source: String) {
@@ -990,8 +1044,14 @@ final class AppState: NSObject, ObservableObject {
             idleCategory: .permissionIdle, idleSeconds: idle
         ))
         Persistence.logEvent("permission-idle", detail: "source=\(source) seconds=\(Int(idle))")
-        if activeState == .paused, pendingPermissionWaits.isEmpty {
-            stopPlayback(reason: "permission answered", userInitiated: false)
+        // The permission ended: a pending alarm must not fire, and an already
+        // playing one stops — whatever the provider (routed through the
+        // centralized stopPlayback, which handles Spotify web/desktop too).
+        if pendingPermissionWaits.isEmpty {
+            cancelPausedGrace()
+            if activeState == .paused {
+                stopPlayback(reason: "permission answered", userInitiated: false)
+            }
         }
     }
 
@@ -1123,6 +1183,7 @@ final class AppState: NSObject, ObservableObject {
         data.session.playbackMemory = keepMemory
         if isPlaying { playbackStartedAt = Date() }
         pendingPermissionWaits = [:]
+        cancelPausedGrace()
         postTicketIdleStartedAt = nil
         Persistence.logEvent("session-reset")
         save()
@@ -1322,11 +1383,13 @@ final class AppState: NSObject, ObservableObject {
             let message = handleEvent(type: type, event: event, source: source)
             return ["ok": true, "message": message, "tickets": data.session.ticketsCompleted]
         case "stop":
-            if isPlaying {
-                stopPlayback(reason: "cli")
-                return ["ok": true, "message": "Stopped. Resume position saved at \(Format.duration(doneMemory.resumePosition))."]
-            }
-            return ["ok": true, "message": "Nothing is playing."]
+            let wasPlaying = isPlaying
+            // Always route through stopPlayback: even with nothing playing yet,
+            // it disarms a pending Paused grace so Stop is authoritative.
+            stopPlayback(reason: "cli")
+            return ["ok": true, "message": wasPlaying
+                ? "Stopped. Resume position saved at \(Format.duration(doneMemory.resumePosition))."
+                : "Nothing is playing."]
         case "skip":
             skip()
             return ["ok": true, "message": "Skipped to: \(currentSoundTitle)"]
