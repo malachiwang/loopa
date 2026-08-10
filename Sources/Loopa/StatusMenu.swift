@@ -60,21 +60,19 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         currentRecovery = nil
 
         // The player carries identity, why-it's-playing, scrubber, and
-        // transport in one fixed-size block. Stop Music stays an ordinary
-        // item below it — always present, disabled when there is nothing to
-        // stop, so playback state never moves a single row.
+        // transport in one fixed-size block — it IS the Now Playing surface.
         menu.addItem(playerItem)
-        let stop = actionItem("Stop Music", action: #selector(stopMusic))
-        stop.isEnabled = appState.isPlaying
-        menu.addItem(stop)
+        // Stop Music is the one row allowed to come and go: a plain native
+        // item, present only while something is playing. (Its footprint isn't
+        // the player's, so the prohibited "player resizes" problem can't recur.)
+        if appState.isPlaying {
+            menu.addItem(actionItem("Stop Music", action: #selector(stopMusic)))
+        }
         menu.addItem(.separator())
 
-        // Status: one plain sentence, then today's damage if there is any.
+        // One restrained line: is Loopa itself alive? No stats here — the
+        // dashboard and Settings own the numbers.
         menu.addItem(infoItem(statusLine))
-        let today = appState.todayStats()
-        if today.tickets > 0 {
-            menu.addItem(infoItem(todayLine(tickets: today.tickets)))
-        }
         if let error = appState.lastError {
             let item = infoItem(Self.compact(error))
             item.toolTip = error // the full sentence survives truncation
@@ -132,14 +130,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         if installedAgents == 0 { return "No agents connected" }
         if verifiedAgents == 0 { return "Waiting for the first agent event" }
         return "Listening · \(verifiedAgents) agent\(verifiedAgents == 1 ? "" : "s")"
-    }
-
-    private func todayLine(tickets: Int) -> String {
-        var line = "Today: \(tickets) ticket\(tickets == 1 ? "" : "s")"
-        if appState.displayedPlaySeconds > 0 {
-            line += " · \(Format.duration(appState.displayedPlaySeconds)) of victory noise"
-        }
-        return line
     }
 
     private func soundToolTip(for state: AgentSoundState) -> String {

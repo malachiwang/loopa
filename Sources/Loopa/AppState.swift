@@ -144,7 +144,7 @@ final class AppState: NSObject, ObservableObject {
         case .agent(let source):
             return "\(displayName(source)) · \(state.label)"
         case .manual:
-            return "Manual play · \(state.label) sound"
+            return "Manual play · \(state.label)"
         case .simulated(let source):
             return "Simulated test · \(displayName(source))"
         }

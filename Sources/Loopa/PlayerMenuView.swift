@@ -1,20 +1,23 @@
 import AppKit
 import Combine
 
-/// The one custom view in Loopa's status menu: a compact Now Playing block,
-/// pure AppKit (NSImageView / NSTextField / NSSlider / NSButton), sized once
-/// and never resized. Playback states swap what the artwork, text, scrubber,
-/// and transport *say* — playing → stopped must read as the same player
-/// changing state, not as a different interface.
+/// The visual hero of Loopa's status menu: a player-first Now Playing surface
+/// hosted by one NSMenuItem, pure AppKit (NSImageView / NSTextField /
+/// NSSlider / NSButton). Large artwork dominates the top; title, artist, and
+/// Loopa trigger sit beneath it; then a full scrubber and prominent centered
+/// transport. The native menu rows below it are the utility layer.
 ///
-/// Everything else in the menu stays an ordinary NSMenuItem; this view keeps
-/// to the menu's visual language: system background, system typography,
-/// native controls, no card chrome.
+/// One fixed external size across every state — playing, stopped, idle,
+/// preview, any source. Playback only changes what the regions *say*; the
+/// menu may gain or lose one ordinary row (Stop Music) but this view never
+/// resizes. It updates in place from AppState (no hierarchy rebuild per tick)
+/// and keeps a common-run-loop-mode timer so progress moves while the menu
+/// is tracking.
 final class PlayerMenuView: NSView {
-    /// One stable size. The menu may stretch the width to match its widest
-    /// row; the height never changes.
-    static let preferredWidth: CGFloat = 300
-    static let fixedHeight: CGFloat = 118
+    static let preferredWidth: CGFloat = 312
+    static let fixedHeight: CGFloat = 430
+    private static let artworkSize: CGFloat = 248
+    private static let hMargin: CGFloat = 20
 
     private let appState: AppState
 
@@ -33,13 +36,16 @@ final class PlayerMenuView: NSView {
     private var isScrubbing = false
     private var stateSubscription: AnyCancellable?
 
+    // Artwork is only re-applied when its identity changes — the per-second
+    // tick must not rebuild images. `nil` token means a photo is showing.
+    private var artworkToken: String?
+    private var fallbackCache: [String: NSImage] = [:]
+
     init(appState: AppState) {
         self.appState = appState
         super.init(frame: NSRect(x: 0, y: 0, width: Self.preferredWidth, height: Self.fixedHeight))
-        autoresizingMask = [.width] // menu width wins; height is ours
+        autoresizingMask = [.width]
         buildLayout()
-        // AppState mutates on the main queue; the async hop lands after the
-        // mutation and still runs during menu tracking.
         stateSubscription = appState.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refresh() }
         }
@@ -51,8 +57,6 @@ final class PlayerMenuView: NSView {
 
     // MARK: - Menu-open lifecycle
 
-    /// Called by the menu delegate around open/close: a half-second tick in
-    /// common run-loop modes keeps the scrubber moving while the menu is up.
     func startUpdating() {
         refresh()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -68,23 +72,36 @@ final class PlayerMenuView: NSView {
         isScrubbing = false
     }
 
+    /// Baked-in label colors in the fallback art can drift when the system
+    /// flips light/dark; drop the cache so it re-renders.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        fallbackCache.removeAll()
+        artworkToken = nil
+        refresh()
+    }
+
     // MARK: - Layout
 
     private func buildLayout() {
         artworkView.wantsLayer = true
-        artworkView.layer?.cornerRadius = 6
+        artworkView.layer?.cornerRadius = 12
         artworkView.layer?.masksToBounds = true
-        artworkView.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        artworkView.layer?.borderWidth = 0.5
+        artworkView.layer?.borderColor = NSColor.separatorColor.cgColor
         artworkView.imageScaling = .scaleProportionallyUpOrDown
         artworkView.setAccessibilityLabel("Artwork")
 
-        titleField.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleField.lineBreakMode = .byTruncatingMiddle
-        subtitleField.font = .systemFont(ofSize: 11)
+        titleField.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleField.alignment = .center
+        titleField.lineBreakMode = .byTruncatingTail
+        subtitleField.font = .systemFont(ofSize: 12)
         subtitleField.textColor = .secondaryLabelColor
-        subtitleField.lineBreakMode = .byTruncatingMiddle
+        subtitleField.alignment = .center
+        subtitleField.lineBreakMode = .byTruncatingTail
         contextField.font = .systemFont(ofSize: 11)
         contextField.textColor = .tertiaryLabelColor
+        contextField.alignment = .center
         contextField.lineBreakMode = .byTruncatingTail
 
         for label in [positionLabel, durationLabel] {
@@ -100,25 +117,30 @@ final class PlayerMenuView: NSView {
         slider.isContinuous = true
         slider.setAccessibilityLabel("Playback position")
 
-        configure(previousButton, symbol: "backward.end.fill", pointSize: 12,
-                  action: #selector(previousPressed), label: "Previous track")
-        configure(playPauseButton, symbol: "play.fill", pointSize: 17,
-                  action: #selector(playPausePressed), label: "Play")
-        configure(nextButton, symbol: "forward.end.fill", pointSize: 12,
-                  action: #selector(nextPressed), label: "Next track")
+        configure(previousButton, symbol: "backward.fill", pointSize: 18,
+                  action: #selector(previousPressed), label: "Previous track",
+                  size: NSSize(width: 44, height: 40))
+        configure(playPauseButton, symbol: "play.fill", pointSize: 30,
+                  action: #selector(playPausePressed), label: "Play",
+                  size: NSSize(width: 54, height: 46))
+        configure(nextButton, symbol: "forward.fill", pointSize: 18,
+                  action: #selector(nextPressed), label: "Next track",
+                  size: NSSize(width: 44, height: 40))
 
         let textStack = NSStackView(views: [titleField, subtitleField, contextField])
         textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 1
+        textStack.alignment = .centerX
+        textStack.spacing = 2
 
         let scrubberRow = NSStackView(views: [positionLabel, slider, durationLabel])
         scrubberRow.orientation = .horizontal
-        scrubberRow.spacing = 6
+        scrubberRow.spacing = 8
+        scrubberRow.alignment = .centerY
 
         let transportRow = NSStackView(views: [previousButton, playPauseButton, nextButton])
         transportRow.orientation = .horizontal
-        transportRow.spacing = 30
+        transportRow.spacing = 22
+        transportRow.alignment = .centerY
 
         for view in [artworkView, textStack, scrubberRow, transportRow] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -126,36 +148,39 @@ final class PlayerMenuView: NSView {
         }
 
         NSLayoutConstraint.activate([
-            artworkView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            artworkView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            artworkView.widthAnchor.constraint(equalToConstant: 48),
-            artworkView.heightAnchor.constraint(equalToConstant: 48),
+            artworkView.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            artworkView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            artworkView.widthAnchor.constraint(equalToConstant: Self.artworkSize),
+            artworkView.heightAnchor.constraint(equalToConstant: Self.artworkSize),
 
-            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 10),
-            textStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            textStack.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
+            textStack.topAnchor.constraint(equalTo: artworkView.bottomAnchor, constant: 12),
+            textStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.hMargin),
+            textStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.hMargin),
 
-            positionLabel.widthAnchor.constraint(equalToConstant: 34),
-            durationLabel.widthAnchor.constraint(equalToConstant: 34),
-            scrubberRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            scrubberRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            scrubberRow.topAnchor.constraint(equalTo: artworkView.bottomAnchor, constant: 8),
+            positionLabel.widthAnchor.constraint(equalToConstant: 32),
+            durationLabel.widthAnchor.constraint(equalToConstant: 32),
+            scrubberRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.hMargin),
+            scrubberRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.hMargin),
+            scrubberRow.topAnchor.constraint(equalTo: textStack.bottomAnchor, constant: 14),
 
             transportRow.centerXAnchor.constraint(equalTo: centerXAnchor),
-            transportRow.topAnchor.constraint(equalTo: scrubberRow.bottomAnchor, constant: 3),
-            transportRow.heightAnchor.constraint(equalToConstant: 24),
+            transportRow.topAnchor.constraint(equalTo: scrubberRow.bottomAnchor, constant: 10),
         ])
     }
 
     private func configure(_ button: NSButton, symbol: String, pointSize: CGFloat,
-                           action: Selector, label: String) {
+                           action: Selector, label: String, size: NSSize) {
         button.image = Self.symbol(symbol, pointSize: pointSize)
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.contentTintColor = .labelColor
         button.target = self
         button.action = action
         button.setAccessibilityLabel(label)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: size.width).isActive = true
+        button.heightAnchor.constraint(equalToConstant: size.height).isActive = true
     }
 
     private static func symbol(_ name: String, pointSize: CGFloat) -> NSImage? {
@@ -170,13 +195,7 @@ final class PlayerMenuView: NSView {
         subtitleField.stringValue = appState.currentSoundSubtitle
         contextField.stringValue = contextLine
 
-        if let art = appState.currentArtwork {
-            artworkView.image = art
-            artworkView.contentTintColor = nil
-        } else {
-            artworkView.image = Self.symbol(placeholderSymbol, pointSize: 20)
-            artworkView.contentTintColor = .secondaryLabelColor
-        }
+        updateArtwork()
 
         let duration = appState.playbackDuration
         let seekable = duration > 0
@@ -190,20 +209,45 @@ final class PlayerMenuView: NSView {
         }
 
         let playing = appState.isPlaying
-        playPauseButton.image = Self.symbol(playing ? "pause.fill" : "play.fill", pointSize: 17)
+        playPauseButton.image = Self.symbol(playing ? "pause.fill" : "play.fill", pointSize: 30)
         playPauseButton.isEnabled = playing || appState.canPlay(.done)
         playPauseButton.setAccessibilityLabel(playing ? "Pause" : "Play")
         playPauseButton.toolTip = playing
             ? "Pause"
             : (appState.stateLabel == "Stopped" ? "Resume where it stopped" : "Play the Done sound now")
 
-        // Previous/Next only do anything for folder playlists — anywhere else
-        // they would be fake controls, so they disable.
+        // Previous/Next only mean something for folder playlists; elsewhere
+        // they collapse so Play/Pause stays centered and alone.
         let isPlaylist = appState.displaySetting.kind == .localFolderPlaylist
-        previousButton.isEnabled = isPlaylist
-        nextButton.isEnabled = isPlaylist
-        previousButton.toolTip = isPlaylist ? "Previous track" : "Previous (folder playlists only)"
-        nextButton.toolTip = isPlaylist ? "Next track" : "Next (folder playlists only)"
+        previousButton.isHidden = !isPlaylist
+        nextButton.isHidden = !isPlaylist
+    }
+
+    private func updateArtwork() {
+        if let art = appState.currentArtwork {
+            if artworkToken != nil || artworkView.image !== art {
+                artworkView.image = art
+                artworkView.contentTintColor = nil
+                artworkToken = nil
+            }
+            return
+        }
+        let kind = appState.displaySetting.kind
+        let key = fallbackKey(for: kind)
+        guard artworkToken != key else { return }
+        artworkToken = key
+        artworkView.contentTintColor = nil
+        if let cached = fallbackCache[key] {
+            artworkView.image = cached
+        } else {
+            let image = FallbackArtwork.image(for: kind, size: Self.artworkSize, appearance: effectiveAppearance)
+            fallbackCache[key] = image
+            artworkView.image = image
+        }
+    }
+
+    private func fallbackKey(for kind: SoundSourceKind) -> String {
+        "fallback:\(kind.rawValue):\(effectiveAppearance.name.rawValue)"
     }
 
     /// Third identity line: why sound is playing, or — while idle — what will
@@ -213,14 +257,6 @@ final class PlayerMenuView: NSView {
         if !appState.data.config.doneSound.enabled { return "Done sound is off" }
         if appState.doneMemory.resumePosition > 1 { return "Stopped — resumes where it left off" }
         return "Plays when an agent finishes"
-    }
-
-    private var placeholderSymbol: String {
-        switch appState.displaySetting.kind {
-        case .builtInAlarm: "bell.badge"
-        case .builtInPing: "bell.and.waves.left.and.right"
-        default: "music.note"
-        }
     }
 
     // MARK: - Actions
@@ -252,5 +288,46 @@ final class PlayerMenuView: NSView {
             isScrubbing = false
             appState.seek(to: slider.doubleValue)
         }
+    }
+}
+
+// MARK: - Fallback artwork
+
+/// Drawn cover art for sounds with no embedded/remote artwork: a restrained
+/// equalizer motif on a soft neutral field, so the large artwork slot reads
+/// as intentional art rather than a gray tile with a floating symbol. One
+/// bar carries Loopa's orange signal for the built-in sounds.
+private enum FallbackArtwork {
+    static func image(for kind: SoundSourceKind, size: CGFloat, appearance: NSAppearance) -> NSImage {
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let image = NSImage(size: NSSize(width: size, height: size))
+        image.lockFocus()
+        defer { image.unlockFocus() }
+
+        let rect = NSRect(x: 0, y: 0, width: size, height: size)
+        let top = dark ? NSColor(calibratedWhite: 0.26, alpha: 1) : NSColor(calibratedWhite: 0.94, alpha: 1)
+        let bottom = dark ? NSColor(calibratedWhite: 0.16, alpha: 1) : NSColor(calibratedWhite: 0.86, alpha: 1)
+        NSGradient(starting: top, ending: bottom)?.draw(in: rect, angle: -90)
+
+        // Symmetric equalizer bars, tallest in the center.
+        let heights: [CGFloat] = [0.34, 0.52, 0.74, 1.0, 0.74, 0.52, 0.34]
+        let signalIndex = 3
+        let barWidth = size * 0.052
+        let gap = size * 0.05
+        let totalWidth = CGFloat(heights.count) * barWidth + CGFloat(heights.count - 1) * gap
+        let maxBar = size * 0.42
+        let baseColor = dark ? NSColor(calibratedWhite: 1, alpha: 0.55) : NSColor(calibratedWhite: 0, alpha: 0.5)
+
+        var x = (size - totalWidth) / 2
+        for (i, h) in heights.enumerated() {
+            let barHeight = maxBar * h
+            let barRect = NSRect(x: x, y: (size - barHeight) / 2, width: barWidth, height: barHeight)
+            let path = NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2)
+            let isSignal = i == signalIndex && (kind == .builtInPing || kind == .builtInAlarm)
+            (isSignal ? NSColor.systemOrange.withAlphaComponent(0.85) : baseColor).setFill()
+            path.fill()
+            x += barWidth + gap
+        }
+        return image
     }
 }
